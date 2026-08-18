@@ -1,6 +1,7 @@
 'use strict';
 require('dotenv').config();
 const { TornAPI } = require('torn-client');
+const { isIP } = require('node:net');
 
 const fastifyPlugin = require('fastify-plugin');
 const REFRESH_MS = Number(process.env.REFRESH_MS || 30000);
@@ -56,12 +57,31 @@ function sendJson(socket, payload) {
   try { socket.send(JSON.stringify(payload)); } catch (_) {}
 }
 
-function publicConnectionKey(request) {
+function validIp(value) {
+  if (typeof value !== 'string') return null;
+  const ip = value.trim();
+  return isIP(ip) ? ip : null;
+}
+
+function publicClientKey(request) {
+  const headers = request?.headers || {};
+  const cfConnectingIp = validIp(headers['cf-connecting-ip']);
+  if (cfConnectingIp) return cfConnectingIp;
+
+  const realIp = validIp(headers['x-real-ip']);
+  if (realIp) return realIp;
+
+  const forwardedFor = headers['x-forwarded-for'];
+  const forwardedIp = typeof forwardedFor === 'string'
+    ? validIp(forwardedFor.split(',', 1)[0])
+    : null;
+  if (forwardedIp) return forwardedIp;
+
   return String(request?.ip || request?.socket?.remoteAddress || 'unknown');
 }
 
 function claimPublicConnection(request) {
-  const key = publicConnectionKey(request);
+  const key = publicClientKey(request);
   const current = publicConnectionCounts.get(key) || 0;
   if (current >= PUBLIC_CONNECTION_LIMIT_PER_IP) return null;
   publicConnectionCounts.set(key, current + 1);
@@ -431,6 +451,7 @@ async function plugin(fastify, opts) {
       rateLimit: {
         max: 30,
         timeWindow: '1 minute',
+        keyGenerator: publicClientKey,
       },
     },
   }, async (conn, req) => {
@@ -571,6 +592,7 @@ async function plugin(fastify, opts) {
 module.exports = fastifyPlugin(plugin);
 module.exports.isPublicBazaarCommand = isPublicBazaarCommand;
 module.exports.normalizeItemId = normalizeItemId;
+module.exports.publicClientKey = publicClientKey;
 module.exports.claimPublicConnection = claimPublicConnection;
 module.exports.releasePublicConnection = releasePublicConnection;
 module.exports.allowPublicMessage = allowPublicMessage;

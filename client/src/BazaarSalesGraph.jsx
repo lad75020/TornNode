@@ -4,6 +4,8 @@ import JsonPreview from './JsonPreview.jsx';
 import useChartTheme from './useChartTheme.js';
 import { computeSeries } from './chartTheme.js';
 import { openDB } from 'idb';
+import { AppButton, AppDialog } from '@/components/AppControls.jsx';
+import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 
 import { Bar } from 'react-chartjs-2';
 // InlineStat removed; stats shown via lines
@@ -23,13 +25,10 @@ export default function BazaarSalesGraph({ logsUpdated, darkMode, chartHeight = 
   useEffect(() => {
     async function fetchData() {
       setLoading(true);
-      try {
       const db = await openDB('LogsDB');
       const storeName = 'logs';
       if (!db.objectStoreNames.contains(storeName)) {
-        setChartData({ labels: [], datasets: [] });
-        setBucketLogs({});
-        setTotalSum(0);
+        setLoading(false);
         return;
       }
       const index = db.transaction(storeName).store.index('log');
@@ -47,13 +46,8 @@ export default function BazaarSalesGraph({ logsUpdated, darkMode, chartHeight = 
       }
 
       for (const obj of all) {
-        if (obj?.data
-          && Number.isFinite(obj.data.cost_total)
-          && obj.data.cost_total >= 0
-          && Number.isFinite(obj.timestamp)
-          && obj.timestamp > 0) {
+        if (obj.data && typeof obj.data.cost_total === 'number' && typeof obj.timestamp === 'number') {
           const d = new Date(obj.timestamp * 1000);
-          if (!Number.isFinite(d.getTime()) || d.getTime() > Date.now()) continue;
           let key, sortKey;
           if (granularity === 'day') {
             key = d.toISOString().slice(0,10);
@@ -137,25 +131,17 @@ export default function BazaarSalesGraph({ logsUpdated, darkMode, chartHeight = 
       const filtered = granularity === 'day' ? filterDatasetsByDate(labels, datasets, dateFrom, dateTo) : { labels, datasets };
       setChartData(filtered);
       setBucketLogs(bucketMap);
-      } catch (_) {
-        setChartData({ labels: [], datasets: [] });
-        setBucketLogs({});
-        setTotalSum(0);
-      } finally {
-        setLoading(false);
-      }
+      setLoading(false);
     }
     fetchData();
-  }, [dateFrom, dateTo, granularity, logsUpdated, onMinDate, ds]);
+  }, [logsUpdated, granularity]);
 
   return (
     <div className="my-4">
-      <h5
-        style={{ cursor: 'pointer', userSelect: 'none' }}
-        onClick={() => setShowChart((prev) => !prev)}
-        title="Click to show/hide chart"
-      >
-  Bazaar sales per {granularity}
+      <h5>
+        <AppButton type="button" size="sm" aria-expanded={showChart} onClick={() => setShowChart((prev) => !prev)} title="Click to show/hide chart">
+          Bazaar sales per {granularity}
+        </AppButton>
       </h5>
       {loading ? (
         <div>
@@ -164,24 +150,20 @@ export default function BazaarSalesGraph({ logsUpdated, darkMode, chartHeight = 
       ) : (
         showChart && (
           <>
-            {!chartData.labels?.length && (
-              <div role="status" style={{ marginBottom: 8, opacity: 0.75 }}>
-                No bazaar sales history is available for the selected range.
-              </div>
-            )}
             <div style={{ display: 'flex', gap: '8px', height: chartHeight }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div className="btn-group-vertical" role="group" aria-label="Granularity">
-                  <button type="button" className={`btn btn-sm ${granularity === 'day' ? 'btn-primary' : 'btn-outline-primary'}`} onClick={() => setGranularity('day')}>Daily</button>
-                  <button type="button" className={`btn btn-sm ${granularity === 'week' ? 'btn-primary' : 'btn-outline-primary'}`} onClick={() => setGranularity('week')}>Weekly</button>
-                  <button type="button" className={`btn btn-sm ${granularity === 'month' ? 'btn-primary' : 'btn-outline-primary'}`} onClick={() => setGranularity('month')}>Monthly</button>
-                </div>
-                <div className="btn-group btn-group-sm" role="group" aria-label="Y axis scale">
-                  <button type="button" className={`btn ${yScaleType === 'linear' ? 'btn-secondary' : 'btn-outline-secondary'}`} onClick={() => setYScaleType('linear')}>Linear Y</button>
-                  <button type="button" className={`btn ${yScaleType === 'logarithmic' ? 'btn-secondary' : 'btn-outline-secondary'}`} onClick={() => setYScaleType('logarithmic')}>Log Y</button>
-                </div>
+                <GlassTabs
+                  aria-label="Granularity" orientation="vertical" size="sm"
+                  value={granularity} onValueChange={setGranularity}
+                  options={[{ value: 'day', label: 'Daily' }, { value: 'week', label: 'Weekly' }, { value: 'month', label: 'Monthly' }]}
+                />
+                <GlassTabs
+                  aria-label="Y axis scale" orientation="vertical" size="sm"
+                  value={yScaleType} onValueChange={setYScaleType}
+                  options={[{ value: 'linear', label: 'Linear Y' }, { value: 'logarithmic', label: 'Log Y' }]}
+                />
               </div>
-              <div style={{ flex: 1 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
                 <Bar
                   data={chartData}
                   options={themedOptions({
@@ -243,20 +225,16 @@ export default function BazaarSalesGraph({ logsUpdated, darkMode, chartHeight = 
           </>
         )
       )}
-      {modal.open && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 2100, display: 'flex', flexDirection: 'column' }} onClick={() => setModal({ open: false, label: null, payload: null })}>
-          <div style={{ margin: '40px auto', background: '#fff', color: '#222', padding: '16px 20px', borderRadius: 8, maxWidth: '90%', maxHeight: '80%', overflow: 'auto', boxShadow: '0 4px 16px rgba(0,0,0,0.35)' }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-              <h6 style={{ margin: 0 }}>Bucket {modal.label}</h6>
-              <button className="btn btn-sm btn-secondary" onClick={() => setModal({ open: false, label: null, payload: null })}>Close</button>
-            </div>
+      <AppDialog open={modal.open} onClose={() => setModal({ open: false, label: null, payload: null })} title={`Bucket ${modal.label}`} wide>
+        {modal.open && (
+          <>
             <JsonPreview value={modal.payload} style={{ fontSize: 14 }} />
             {modal?.payload?.entries?.length > 400 && (
               <div style={{ marginTop: 8, fontSize: 12, opacity: 0.75 }}>Large bucket: {modal.payload.entries.length} entries. Use filter above to narrow.</div>
             )}
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </AppDialog>
     </div>
   );
 }

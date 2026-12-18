@@ -1,4 +1,4 @@
-import { StrictMode, Component as ReactComponent, useState, useEffect, useRef, Suspense, lazy, useCallback, useMemo, memo } from 'react';
+import { StrictMode, useState, useEffect, useRef, Suspense, lazy, useCallback, useMemo, memo } from 'react';
 import { setLogsCacheTTL, getLogsCacheTTL, invalidateAllCaches } from './dbLayer.js';
 import { CHART_HEIGHT } from './chartConstants.js';
 // BazaarTable chargé en lazy pour réduire le chunk initial
@@ -21,6 +21,8 @@ import {
 } from 'react-router-dom';
 import './index.css';
 import 'bootstrap/dist/css/bootstrap.min.css';
+import './glass.css';
+import { AppButton, AppDialog, AppInput } from '@/components/AppControls.jsx';
 // Import JS Bootstrap retiré pour alléger le bundle (composants JS non utilisés). Réintroduire si nécessaire.
 import { pushToast, pushOrReplaceToast } from './toastBus.js';
 import ToastHost from './ToastHost.jsx';
@@ -29,6 +31,7 @@ import './chartSetup.js';
 const Autocomplete = lazy(() => import('./Autocomplete.jsx'));
 const ItemsTypeDropdown = lazy(() => import('./ItemsTypeDropdown.jsx'));
 import { handleStoreLogs } from './storeLogsToIndexedDB.jsx';
+import { writeItemsToIndexedDB } from './syncItemsToIndexedDB.js';
 const LogsGraph = lazy(() => import('./LogsGraph.jsx'));
 const CrimeScatterGraph = lazy(() => import('./CrimeScatterGraph.jsx'));
 const XanaxBarGraph = lazy(() => import('./XanaxBarGraph.jsx'));
@@ -138,119 +141,62 @@ const Museum = lazy(() => import('./Museum.jsx'));
     }
   } catch (_) { /* ignore */ }
 })();
-function clampChartIndex(value, length) {
-  const count = Number.isFinite(Number(length)) && Number(length) > 0 ? Math.floor(Number(length)) : 0;
-  if (!count) return 0;
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) return 0;
-  return Math.max(0, Math.min(Math.floor(numeric), count - 1));
-}
-
-function getChartIndexFromPath(pathname) {
-  const match = pathname.match(new RegExp('^/chart/([^/]+)$'));
-  return match ? clampChartIndex(match[1], chartComponents.length) : 0;
-}
-
-class ChartErrorBoundary extends ReactComponent {
-  state = { error: null };
-
-  static getDerivedStateFromError(error) {
-    return { error };
-  }
-
-  componentDidCatch(error) {
-    try { console.error('[dashboard-chart] chart view failed to load', error); } catch (_) { /* ignore diagnostics */ }
-  }
-
-  handleRetry = () => {
-    this.setState({ error: null });
-  };
-
-  render() {
-    if (this.state.error) {
-      return (
-        <div className="dashboard-chart-error" role="alert" data-testid="chart-error-state">
-          <strong>Chart could not be loaded.</strong>
-          <p>Choose another view or try loading this chart again.</p>
-          <button type="button" className="btn btn-sm btn-outline-danger" onClick={this.handleRetry}>
-            Try again
-          </button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
-
 // ChartSlider doit être défini hors de Main
-const ChartSlider = memo(function ChartSlider({ token, logsUpdated, wsRef, wsMessages, sendWs, darkMode, slider, dateFrom, dateTo, onMinDate }) {
+const ChartSlider = memo(function ChartSlider({ token, logsUpdated, wsRef, wsMessages, sendWs, darkMode, setSliderIndex, dateFrom, dateTo, onMinDate }) {
   const navigate = useNavigate();
   const { idx } = useParams();
-  const index = clampChartIndex(idx, chartComponents.length);
+  const index = Math.max(0, Math.min(Number(idx) || 0, chartComponents.length - 1));
   const { Component } = chartComponents[index];
-  const goPrev = useCallback(() => {
-    if (index > 0) navigate(`/chart/${index - 1}`);
-  }, [navigate, index]);
-  const goNext = useCallback(() => {
-    if (index < chartComponents.length - 1) navigate(`/chart/${index + 1}`);
-  }, [navigate, index]);
+  const goPrev = useCallback(() => navigate(`/chart/${index - 1}`), [navigate, index]);
+  const goNext = useCallback(() => navigate(`/chart/${index + 1}`), [navigate, index]);
+  const reportMinDate = useCallback((date) => onMinDate(String(index), date), [index, onMinDate]);
+  // Mise à jour de l'index dans le hook slider
+  useEffect(() => { setSliderIndex(index); }, [index, setSliderIndex]);
+  // Avance automatique gérée ici (le hook gère juste l'incrément interne)
+  // (Auto-play supprimé)
 
   return (
-    <section className="d-flex flex-column analytics-chart-slider" data-testid="analytics-dashboard-shell" aria-label="Analytics dashboard">
-      <div className="dashboard-chart-header">
-        <div role="status" aria-live="polite" data-testid="chart-view-state">
-          Chart view: {chartComponents[index].name}
-        </div>
-        <label className="dashboard-autoplay-control">
-          <input
-            type="checkbox"
-            checked={slider.autoPlay}
-            onChange={event => slider.setAutoPlay(event.target.checked)}
-            aria-label="Enable chart autoplay"
+    <div className="d-flex flex-column" style={{ width: '100%' }}>
+      {/* Zone graphique à hauteur contrôlée */}
+  <div style={{ height: CHART_HEIGHT, width: '100%', display: 'flex', flexDirection: 'column', marginBottom: 50 }}>
+        <Suspense fallback={<div style={{ textAlign: 'center', padding: 40 }}>Chargement…</div>}>
+          <Component
+            key={index + ':' + (dateFrom || '') + ':' + (dateTo || '')}
+            token={token}
+            logsUpdated={logsUpdated}
+            wsRef={wsRef}
+            wsMessages={wsMessages}
+            sendWs={sendWs}
+            darkMode={darkMode}
+            chartHeight={CHART_HEIGHT}
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            onMinDate={reportMinDate}
           />
-          <span>Auto-play</span>
-        </label>
+        </Suspense>
       </div>
-      <div className="dashboard-chart-zone" data-testid="chart-view-container">
-        <ChartErrorBoundary key={index}>
-          <Suspense fallback={<div className="dashboard-chart-loading" role="status" aria-live="polite" data-testid="chart-loading-state">Loading chart…</div>}>
-            <Component
-              key={index + ':' + (dateFrom || '') + ':' + (dateTo || '')}
-              token={token}
-              logsUpdated={logsUpdated}
-              wsRef={wsRef}
-              wsMessages={wsMessages}
-              sendWs={sendWs}
-              darkMode={darkMode}
-              chartHeight={CHART_HEIGHT}
-              dateFrom={dateFrom}
-              dateTo={dateTo}
-              onMinDate={onMinDate}
-            />
-          </Suspense>
-        </ChartErrorBoundary>
-      </div>
-      <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap dashboard-chart-navigation" style={{ gap: 8 }}>
-        <button
-          type="button"
-          className="btn btn-outline-secondary btn-sm"
+      {/* Contrôles de navigation */}
+    <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap" style={{ gap: 8, position:'relative', zIndex: 20 }}>
+        <AppButton
+          size="sm"
+          aria-label={index > 0 ? `Previous chart: ${chartComponents[index - 1].name}` : 'Previous chart'}
           onClick={goPrev}
           disabled={index === 0}
-          aria-label={`Previous chart${index > 0 ? `: ${chartComponents[index - 1].name}` : ''}`}
+      style={{ minWidth: 110, position:'relative', zIndex:21 }}
         >
-          &lt; {index > 0 ? chartComponents[index - 1].name : 'Previous'}
-        </button>
-        <button
-          type="button"
-          className="btn btn-outline-secondary btn-sm"
+          &lt; {index > 0 ? chartComponents[index - 1].name : ''}
+        </AppButton>
+        <AppButton
+          size="sm"
+          aria-label={index < chartComponents.length - 1 ? `Next chart: ${chartComponents[index + 1].name}` : 'Next chart'}
           onClick={goNext}
           disabled={index === chartComponents.length - 1}
-          aria-label={`Next chart${index < chartComponents.length - 1 ? `: ${chartComponents[index + 1].name}` : ''}`}
+      style={{ minWidth: 110, position:'relative', zIndex:21 }}
         >
-          {index < chartComponents.length - 1 ? chartComponents[index + 1].name : 'Next'} &gt;
-        </button>
+          {index < chartComponents.length - 1 ? chartComponents[index + 1].name : ''} &gt;
+        </AppButton>
       </div>
-    </section>
+    </div>
   );
 });
 // WsbFeed supprimé après fusion des panneaux
@@ -286,45 +232,56 @@ const chartComponents = [
   { name: 'Bounty Rewards', Component: BountyRewardChart },
 ];
 
+function scheduleImportCompletionToast(timersRef, attacksCountShownRef, kind, title, attacksCount) {
+  const timer = setTimeout(() => {
+    timersRef.current.delete(timer);
+    const finalAttacksSuffix = (kind === 'attacks' && attacksCount > 0)
+      ? ` – ${attacksCount} attacks`
+      : '';
+    if (kind === 'attacks' && attacksCount > 0) {
+      attacksCountShownRef.current = attacksCount;
+    }
+    pushOrReplaceToast({ key: `import-${kind}`, replace: true, ttl: 4000, kind: 'success', title, body: `Terminé 100%${finalAttacksSuffix}` });
+  }, 300);
+  timersRef.current.add(timer);
+}
+
 function Main() {
   const location = useLocation();
-  const navigate = useNavigate();
-  const isMemoryPage = location.pathname.startsWith('/memory');
   const isWsTornTestPage = location.pathname.startsWith('/ws-torn-test');
   const isMuseumPage = location.pathname.startsWith('/museum');
-  const isPublicBazaarPage = location.pathname === '/public-bazaar';
-  const isChartRoute = location.pathname.startsWith('/chart/');
-  const routeChartIndex = getChartIndexFromPath(location.pathname);
-  const isDashboardRoute = !isMemoryPage && !isWsTornTestPage && !isMuseumPage && !isPublicBazaarPage;
+  // Track auth token in state so UI reacts immediately on logout/login
+  const [token, setToken] = useState(() => {
+    try { return localStorage.getItem('jwt'); } catch { return null; }
+  });
+  // Keep token in sync if another tab changes it
   useEffect(() => {
-    if (!isChartRoute) return;
-    const canonicalPath = `/chart/${routeChartIndex}`;
-    if (location.pathname !== canonicalPath) navigate(canonicalPath, { replace: true });
-  }, [isChartRoute, location.pathname, navigate, routeChartIndex]);
-  const [authenticated, setAuthenticated] = useState(false);
-  const [authChecked, setAuthChecked] = useState(false);
-  // The browser session cookie is authoritative; the token is only a UI
-  // sentinel for components that require an authenticated session.
-  useEffect(() => {
-    let active = true;
-    fetch('/session', { credentials: 'include' })
-      .then((response) => response.ok)
-      .catch(() => false)
-      .then((ok) => { if (active) { setAuthenticated(ok); setAuthChecked(true); } });
-    return () => { active = false; };
+    const onStorage = (e) => {
+      if (e && e.key === 'jwt') setToken(e.newValue);
+    };
+    try { window.addEventListener('storage', onStorage); } catch {}
+    return () => { try { window.removeEventListener('storage', onStorage); } catch {}; };
   }, []);
-  const token = authenticated ? 'session' : null;
   const { darkMode, userTheme, cycleTheme } = useTheme();
-  // Identity is intentionally not decoded from client-held credentials.
+  // Username derived from JWT for UI header
   const [usernameUpper, setUsernameUpper] = useState('');
   useEffect(() => {
-    setUsernameUpper('');
-  }, [authenticated]);
+    if (!token) { setUsernameUpper(''); return; }
+    try {
+      const part = token.split('.')[1];
+      if (!part) { setUsernameUpper(''); return; }
+      let b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const jsonStr = atob(b64);
+      const payload = JSON.parse(jsonStr);
+      const u = (payload && payload.username) ? String(payload.username).toUpperCase() : '';
+      setUsernameUpper(u);
+    } catch { setUsernameUpper(''); }
+  }, [token]);
   // Note: do not early-return here to keep Hooks order stable.
   // WebSockets
-  const unauthorized = useCallback(() => setAuthenticated(false), []);
-  const wsMain = useAppWebSocket('/ws', authenticated, unauthorized);
-  const wsBazaar = useAppWebSocket('/wsb', authenticated, unauthorized);
+  const wsMain = useAppWebSocket('/ws', token);
+  const wsBazaar = useAppWebSocket('/wsb', token);
   // Pulsations activité WS principale
   const [wsRecvPulse, setWsRecvPulse] = useState(false);
   const [wsSendPulse, setWsSendPulse] = useState(false);
@@ -365,11 +322,7 @@ function Main() {
   // Bazaar alerts & persistence
   const { watchedItems, setWatchedItems, priceThresholds, setPriceThresholds, bazaarRows, blinkingItems } = useBazaarAlerts(wsBazaar.messages);
   // Slider
-  const slider = useChartSlider(chartComponents.length, {
-    currentIndex: routeChartIndex,
-    enabled: isDashboardRoute,
-    onAdvance: nextIndex => navigate(`/chart/${nextIndex}`)
-  });
+  const slider = useChartSlider(chartComponents.length);
   const [showAutocomplete, setShowAutocomplete] = useState(false);
   const [showAccessKeys, setShowAccessKeys] = useState(false);
   const [selectedItemType, setSelectedItemType] = useState('');
@@ -410,19 +363,6 @@ function Main() {
 
   // Remove the first useEffect that closes the socket on logout
   const [storeProgress, setStoreProgress] = useState({ current: 0, total: 0, percent: 0, running: false });
-  const notificationTimeoutsRef = useRef(new Set());
-  const scheduleNotification = useCallback((callback, delay) => {
-    const timer = window.setTimeout(() => {
-      notificationTimeoutsRef.current.delete(timer);
-      callback();
-    }, delay);
-    notificationTimeoutsRef.current.add(timer);
-    return timer;
-  }, []);
-  useEffect(() => () => {
-    notificationTimeoutsRef.current.forEach(timer => window.clearTimeout(timer));
-    notificationTimeoutsRef.current.clear();
-  }, []);
   useEffect(() => { try { console.debug('[storeProgress]', storeProgress); } catch(_) {} }, [storeProgress]);
   // Ref pour toujours disposer de la valeur courante (évite fermeture obsolète)
   const storeProgressRef = useRef(storeProgress);
@@ -456,14 +396,9 @@ function Main() {
   const [logsImportPercent, setLogsImportPercent] = useState(0);
   const pendingStoreAfterLogsRef = useRef(false);
   // Date range (non persisté sauf minDate par chart)
-  const today = new Date().toISOString().slice(0, 10);
   const [dateFrom, setDateFrom] = useState(null); // string YYYY-MM-DD
   const [dateTo, setDateTo] = useState(null); // string YYYY-MM-DD
   const [minDatesPerChart, setMinDatesPerChart] = useState({}); // plus de persistance
-  const activeMinDate = minDatesPerChart[String(routeChartIndex)] || '';
-  const dateRangeError = dateFrom && dateTo && dateFrom > dateTo
-    ? 'The start date must be on or before the end date.'
-    : '';
   const handleMinDateReport = useCallback((chartIndex, dStr) => {
     if (!dStr || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dStr)) return;
     setMinDatesPerChart(prev => {
@@ -474,18 +409,19 @@ function Main() {
 
   // À chaque changement de graphique: reset range (min => connu si déjà calculé, sinon null) et max => aujourd'hui
   useEffect(() => {
-    const idxStr = String(routeChartIndex);
+    const idxStr = String(slider.index);
+    const today = new Date().toISOString().slice(0,10);
     setDateFrom(minDatesPerChart[idxStr] || null);
     setDateTo(today);
-  }, [routeChartIndex]);
+  }, [slider.index]);
 
   // Quand la minDate est découverte après chargement, si on est sur ce graph et que dateFrom est null ou > min -> ajuster
   useEffect(() => {
-    const idxStr = String(routeChartIndex);
+    const idxStr = String(slider.index);
     const min = minDatesPerChart[idxStr];
     if (!min) return;
     setDateFrom(prev => (prev === null || (prev && prev > min)) ? min : prev);
-  }, [minDatesPerChart, routeChartIndex]);
+  }, [minDatesPerChart, slider.index]);
   // Handler to fetch and store logs with progress is now imported from storeLogsToIndexedDB.jsx
   // Open websocket once when component mounts, close on unmount
   // Gestion WebSockets déléguée aux hooks useAppWebSocket / useBazaarAlerts
@@ -498,6 +434,11 @@ function Main() {
 
   // Progression import (logs / attacks) — robust: traite toutes les nouvelles entrées pour ne pas rater un message balayé par d'autres
   const lastProcessedProgressIdxRef = useRef(0);
+  const importToastTimersRef = useRef(new Set());
+  useEffect(() => () => {
+    importToastTimersRef.current.forEach((timer) => clearTimeout(timer));
+    importToastTimersRef.current.clear();
+  }, []);
   useEffect(() => {
     if (lastProcessedProgressIdxRef.current === wsMain.messages.length) return;
     for (let i = lastProcessedProgressIdxRef.current; i < wsMain.messages.length; i++) {
@@ -534,15 +475,7 @@ function Main() {
           raw: null
         });
         if (percentNum >= 100) {
-          scheduleNotification(() => {
-            const finalAttacksSuffix = (kind === 'attacks' && attacksImportedCount > 0)
-              ? ` – ${attacksImportedCount} attacks`
-              : '';
-            if (kind === 'attacks' && attacksImportedCount > 0) {
-              attacksCountShownRef.current = attacksImportedCount;
-            }
-            pushOrReplaceToast({ key: `import-${kind}`, replace: true, ttl: 4000, kind: 'success', title, body: `Terminé 100%${finalAttacksSuffix}` });
-          }, 300);
+          scheduleImportCompletionToast(importToastTimersRef, attacksCountShownRef, kind, title, attacksImportedCount);
         }
       }
     }
@@ -596,18 +529,14 @@ function Main() {
     };
     requestAnimationFrame(check);
   };
-  const handleLogout = async () => {
+  const handleLogout = () => {
+    // Ask server to drop session and close sockets; then clear JWT and re-render Login
+    try { wsMain.send('destroySession'); } catch {}
     try { wsMain.wsRef?.current?.close?.(); } catch {}
     try { wsBazaar.wsRef?.current?.close?.(); } catch {}
-    try {
-      const response = await fetch('/logout', { method: 'POST', credentials: 'include' });
-      if (!response.ok) throw new Error('logout failed');
-      setAuthenticated(false);
-    } catch {
-      // Existing sockets are already closed; leave a safe retry path.
-      setAuthenticated(false);
-      window.alert('Sign-out could not be completed. Please try again.');
-    }
+    try { localStorage.removeItem('jwt'); } catch {}
+    setShowAccessKeys(false);
+    setToken(null);
   };
 
   const handleStoreLogsAndRefresh = async (setStoreProgress) => {
@@ -680,11 +609,30 @@ function Main() {
     }
   }, [wsMain.status, wsMain.send]);
 
-  // Item catalog synchronization is owned by the Item Prices view. It reads
-  // IndexedDB first and requests only when the local snapshot is missing/stale.
+  // Sync Items via WebSocket: envoie une requête 'getAllTornItems' puis écrit la réponse dans l'IDB
+  const itemsSyncingRef = useRef(false);
+  useEffect(() => {
+    if (!token) return;
+    let mounted = true;
+    const requestItems = () => {
+      if (!mounted || itemsSyncingRef.current) return;
+      itemsSyncingRef.current = true;
+      try { wsMain.send(JSON.stringify({ type: 'getAllTornItems' })); } catch { itemsSyncingRef.current = false; }
+    };
+    requestItems();
+    const id = setInterval(requestItems, 5 * 60 * 1000);
+    return () => { mounted = false; clearInterval(id); };
+  }, [token]);
 
+  // Écoute des réponses getAllTornItems pour mise à jour IDB
   // Bus de messages WS centralisé
   useWsMessageBus(wsMain.messages, {
+    onGetAllTornItems: (msg) => {
+      if (msg.ok && Array.isArray(msg.items)) {
+        writeItemsToIndexedDB(msg.items);
+      }
+      itemsSyncingRef.current = false;
+    },
     onManualLogs: (parsed) => {
       if (parsed.error === 'cooldown' && parsed.phase === 'ignored') {
         return;
@@ -751,8 +699,7 @@ function Main() {
       </Suspense>
     );
   }
-  if (!authChecked) return <div role="status">Checking session…</div>;
-  if (!authenticated) {
+  if (!token) {
     return (
       <StrictMode>
         <Suspense fallback={<div style={{ textAlign: 'center', padding: 40 }}>Chargement…</div> }>
@@ -808,89 +755,54 @@ function Main() {
               </span>
             )}
           </div>
-          <div className="d-flex align-items-center gap-2">
-            <span id="theme-mode" data-testid="theme-mode" role="status" aria-live="polite">
+          <div className="d-flex align-items-center flex-wrap gap-2">
+            <span>
               {userTheme === null ? (darkMode ? 'Dark (auto)' : 'Light (auto)') : (darkMode ? 'Dark (manual)' : 'Light (manual)')}
             </span>
-            <button
+            <AppButton
               type="button"
               onClick={handleToggleTheme}
-              className="btn btn-sm btn-outline-secondary"
-              style={{ fontSize: 10 }}
+              size="sm"
               title="Cycle theme: dark → light → auto"
-              aria-describedby="theme-mode"
             >
               Theme
-            </button>
-            <Link
-              to="/"
-              className="btn btn-sm btn-outline-secondary"
-              style={{ fontSize: 10 }}
-              title="Return to home page"
-            >
-              Home
-            </Link>
-            <Link
-              to="/ws-torn-test"
-              className="btn btn-sm btn-outline-secondary"
-              style={{ fontSize: 10 }}
-              title="wsTorn dry-run tester"
-            >
-              wsTorn Test
-            </Link>
-            <Link
-              to="/museum"
-              className="btn btn-sm btn-outline-secondary"
-              style={{ fontSize: 10 }}
-              title="Museum point price"
-            >
-              Museum
-            </Link>
-            <button
+            </AppButton>
+            <AppButton asChild size="sm"><Link to="/" title="Return to home page">Home</Link></AppButton>
+            <AppButton asChild size="sm"><Link to="/ws-torn-test" title="wsTorn dry-run tester">wsTorn Test</Link></AppButton>
+            <AppButton asChild size="sm"><Link to="/museum" title="Museum point price">Museum</Link></AppButton>
+            <AppButton
               type="button"
               onClick={() => setShowAccessKeys(true)}
-              className="btn btn-sm btn-outline-secondary"
-              style={{ fontSize: 10 }}
+              aria-haspopup="dialog"
+              size="sm"
               title="Manage WebAuthn access keys"
             >
               Access Keys
-            </button>
-            <Link
-              to="/ws-torn-test"
-              className="btn btn-sm btn-outline-secondary"
-              style={{ fontSize: 10 }}
-              title="wsTorn dry-run tester"
-            >
-              wsTorn Test
-            </Link>
-            <Link
-              to="/museum"
-              className="btn btn-sm btn-outline-secondary"
-              style={{ fontSize: 10 }}
-              title="Museum point price"
-            >
-              Museum
-            </Link>
+            </AppButton>
           </div>
         </div>
-      {/* Tableau bazaar réutilisable (lazy) */}
-      <Suspense fallback={<div style={{padding:20}}>Chargement bazaar…</div>}>
-        <BazaarTable
-          bazaarRows={bazaarRows}
-          watchedItems={watchedItems}
-          priceThresholds={priceThresholds}
-          blinkingItems={blinkingItems}
-          onThresholdChange={(itemId, value) => {
-            setPriceThresholds(prev => {
-              const updated = { ...prev, [itemId]: value };
-              try { localStorage.setItem('priceThresholds', JSON.stringify(updated)); } catch(_) {}
-              return updated;
-            });
-          }}
-          onUnwatch={(itemId) => { try { wsBazaar.send(JSON.stringify({ type: 'unwatch', itemId })); } catch(_) {}; setWatchedItems(prev => prev.filter(id => id !== itemId)); }}
-          sendWs={sendWithPulse}
-        />
-      </Suspense>
+      {!isWsTornTestPage && !isMuseumPage && (
+        <>
+          {/* Tableau bazaar réutilisable (lazy) */}
+          <Suspense fallback={<div style={{padding:20}}>Chargement bazaar…</div>}>
+            <BazaarTable
+              bazaarRows={bazaarRows}
+              watchedItems={watchedItems}
+              priceThresholds={priceThresholds}
+              blinkingItems={blinkingItems}
+              onThresholdChange={(itemId, value) => {
+                setPriceThresholds(prev => {
+                  const updated = { ...prev, [itemId]: value };
+                  try { localStorage.setItem('priceThresholds', JSON.stringify(updated)); } catch(_) {}
+                  return updated;
+                });
+              }}
+              onUnwatch={(itemId) => { try { wsBazaar.send(JSON.stringify({ type: 'unwatch', itemId })); } catch(_) {}; setWatchedItems(prev => prev.filter(id => id !== itemId)); }}
+              sendWs={sendWithPulse}
+            />
+          </Suspense>
+        </>
+      )}
     <Routes>
       <Route
         path="/ws-torn-test"
@@ -918,154 +830,122 @@ function Main() {
           </Suspense>
         )}
       />
-      <Route path="/chart/:idx" element={<ChartSlider token={token} logsUpdated={logsUpdated} wsRef={wsMain.wsRef} wsMessages={wsMain.messages} darkMode={darkMode} slider={slider} sendWs={sendWithPulse} dateFrom={dateFrom} dateTo={dateTo} onMinDate={d => handleMinDateReport(String(routeChartIndex), d)} />} />
-      <Route path="*" element={<ChartSlider token={token} logsUpdated={logsUpdated} wsRef={wsMain.wsRef} wsMessages={wsMain.messages} darkMode={darkMode} slider={slider} sendWs={sendWithPulse} dateFrom={dateFrom} dateTo={dateTo} onMinDate={d => handleMinDateReport(String(routeChartIndex), d)} />} />
+      <Route path="/chart/:idx" element={<ChartSlider token={token} logsUpdated={logsUpdated} wsRef={wsMain.wsRef} wsMessages={wsMain.messages} darkMode={darkMode} setSliderIndex={slider.setIndex} sendWs={sendWithPulse} dateFrom={dateFrom} dateTo={dateTo} onMinDate={handleMinDateReport} />} />
+      <Route path="*" element={<ChartSlider token={token} logsUpdated={logsUpdated} wsRef={wsMain.wsRef} wsMessages={wsMain.messages} darkMode={darkMode} setSliderIndex={slider.setIndex} sendWs={sendWithPulse} dateFrom={dateFrom} dateTo={dateTo} onMinDate={handleMinDateReport} />} />
     </Routes>
-  {!isMemoryPage && (
+  {!isWsTornTestPage && !isMuseumPage && (
     <>
       {/* Séparateur entre le slider et les boutons du bas pour éviter chevauchements */}
       <hr className="my-2" style={{ borderColor: darkMode ? '#555' : '#ddd' }} />
       {/* Barre d'outils et modals */}
 
-      <div className="row mb-4 align-items-start">
-        <div className="col-auto d-flex align-items-end flex-wrap dashboard-date-controls" style={{ gap: 6 }}>
-          <div className="d-flex flex-column" style={{ width: 130 }}>
-            <label className="form-label mb-1" style={{ fontSize: 12 }} htmlFor="analytics-date-from">From</label>
-            <input
-              id="analytics-date-from"
-              type="date"
-              className="form-control form-control-sm"
-              aria-label="From date"
-              aria-invalid={Boolean(dateRangeError)}
-              aria-describedby={dateRangeError ? 'analytics-date-error' : undefined}
-              value={dateFrom || ''}
-              max={dateTo || today}
-              min={activeMinDate}
-              onChange={event => {
-                const value = event.target.value || null;
-                if (value && activeMinDate && value < activeMinDate) return;
-                if (value && dateTo && value > dateTo) return;
-                setDateFrom(value);
-              }}
-            />
+      <div className="d-flex flex-wrap gap-2 mb-4 align-items-end">
+        <div className="d-flex flex-wrap align-items-end gap-2">
+          <div className="d-flex flex-column" style={{width:146}}>
+            <label htmlFor="chart-date-from" className="form-label mb-1" style={{fontSize:12}}>From</label>
+            <AppInput id="chart-date-from" type="date" value={dateFrom || ''} max={dateTo || new Date().toISOString().slice(0,10)} min={minDatesPerChart[String(slider.index)] || ''}
+              onValueChange={next => {
+                const v = next || null;
+                const minAllowed = minDatesPerChart[String(slider.index)];
+                if (v && minAllowed && v < minAllowed) return; // ignore invalid
+                setDateFrom(v);
+              }} />
           </div>
-          <div className="d-flex flex-column" style={{ width: 130 }}>
-            <label className="form-label mb-1" style={{ fontSize: 12 }} htmlFor="analytics-date-to">To</label>
-            <input
-              id="analytics-date-to"
-              type="date"
-              className="form-control form-control-sm"
-              aria-label="To date"
-              aria-invalid={Boolean(dateRangeError)}
-              aria-describedby={dateRangeError ? 'analytics-date-error' : undefined}
-              value={dateTo || ''}
-              max={today}
-              min={dateFrom || activeMinDate}
-              onChange={event => {
-                const value = event.target.value || null;
-                if (value && value > today) {
-                  setDateTo(today);
-                  return;
-                }
-                if (value && dateFrom && value < dateFrom) return;
-                setDateTo(value);
-              }}
-            />
+          <div className="d-flex flex-column" style={{width:146}}>
+            <label htmlFor="chart-date-to" className="form-label mb-1" style={{fontSize:12}}>To</label>
+            <AppInput id="chart-date-to" type="date" value={dateTo || ''} max={new Date().toISOString().slice(0,10)} min={dateFrom || minDatesPerChart[String(slider.index)] || ''}
+              onValueChange={next => {
+                const v = next || null;
+                if (v && dateFrom && v < dateFrom) return; // ignore invalid
+                setDateTo(v);
+              }} />
           </div>
-          {dateRangeError && <div id="analytics-date-error" className="text-danger small" role="alert">{dateRangeError}</div>}
         </div>
-        <div className="col-auto p-0 d-flex align-items-center flex-wrap" style={{rowGap:4}}>
-          <button
+        <div className="d-flex align-items-end flex-wrap gap-2">
+          <AppButton
             onClick={handleSyncLogsSequence}
             disabled={storeProgress.running}
-            className="btn btn-info btn-sm ms-2 me-2"
-            style={{ height: 40, padding: '4px 10px', opacity: storeProgress.running ? 0.7 : 1 }}
+            tone="primary"
             title={storeProgress.running ? 'Import en cours...' : 'Lancer la synchronisation'}
           >
             {storeProgress.running ? 'Sync…' : 'Sync Logs'}
-          </button>
+          </AppButton>
             {/* Manual Logs button masqué (conservation du code pour usage futur) */}
-            <button
+            <AppButton
               onClick={handleManualLogsSync}
               disabled={wsMain.status !== 'open' || manualLogsSync.active}
-              className="btn btn-outline-primary btn-sm me-2"
-              style={{ height: 40, padding: '4px 10px', opacity: wsMain.status === 'open' ? 1 : 0.6, display:'none' }}
+              style={{ display: 'none' }}
               title="Synchroniser manuellement les logs depuis Mongo (par lots) – hidden"
               aria-hidden="true"
             >
               {manualLogsSync.active ? `Logs ${manualLogsSync.pct}%` : 'Manual Logs'}
-            </button>
+            </AppButton>
             {/* Stop Import button masqué (conservation du code) */}
-            <button
+            <AppButton
               onClick={handleStopImport}
               disabled={wsMain.status !== 'open'}
-              className="btn btn-outline-danger btn-sm me-2"
-              style={{ height: 40, padding: '4px 10px', opacity: wsMain.status === 'open' ? 1 : 0.6, display:'none' }}
+              tone="danger"
+              style={{ display: 'none' }}
               title="Arrêter l'import automatique (hidden)"
               aria-hidden="true"
             >
               Stop Import
-            </button>
-          <button
+            </AppButton>
+          <AppButton
             onClick={() => {
               try {
                 sendWithPulse(JSON.stringify({ type:'dailyPriceAverage' }));
               } catch(_){}
             }}
             disabled={wsMain.status !== 'open'}
-            className="btn btn-warning btn-sm me-2"
             // Bouton masqué temporairement (garder la logique). Pour ré-afficher, retirer display:'none'.
-            style={{ height: 40, padding: '4px 10px', opacity: wsMain.status === 'open' ? 1 : 0.6, display: 'none' }}
+            style={{ display: 'none' }}
             title="Déclencher immédiatement le calcul des moyennes quotidiennes"
           >
             Daily Avg
-          </button>
-          <button
+          </AppButton>
+          <AppButton
             onClick={() => {
               try { sendWithPulse('networth'); } catch(_) {}
               try { sendWithPulse('stats'); } catch(_) {}
             }}
             disabled={wsMain.status !== 'open'}
-            className="btn btn-secondary btn-sm me-2"
-            style={{ height: 40, padding: '4px 10px', opacity: wsMain.status === 'open' ? 1 : 0.6 }}
             title="Insérer un snapshot Networth (si >12h depuis le dernier)"
           >
             Sync Stats
-          </button>
-          <button
-            onClick={() => { setShowAutocomplete(true);  }}
-            className="btn btn-primary btn-sm ms-2 me-2"
-            style={{ height: 40, padding: '4px 10px' }}
+          </AppButton>
+          <AppButton
+            onClick={() => setShowAutocomplete(true)}
+            aria-haspopup="dialog"
           >
             Show Items
-          </button>
+          </AppButton>
           {/* Bouton Store Logs supprimé : import déclenché automatiquement sur chaque message importedData */}
-          <div className="d-flex align-items-center ms-2" style={{gap:4}}>
-            <label style={{fontSize:11}} title="TTL cache (ms) pour requêtes logs en mémoire">Cache TTL</label>
-            <input
+          <div className="d-flex flex-column" style={{width:110}}>
+            <label htmlFor="log-cache-ttl" className="form-label mb-1" style={{fontSize:12}} title="TTL cache (ms) pour requêtes logs en mémoire">Cache TTL</label>
+            <AppInput
+              id="log-cache-ttl"
               type="number"
-              value={cacheTTLms}
+              value={String(cacheTTLms)}
               min={0}
               step={500}
-              onChange={e => {
-                const v = Math.max(0, Number(e.target.value)||0);
+              onValueChange={next => {
+                const v = Math.max(0, Number(next)||0);
                 setCacheTTLms(v);
                 setLogsCacheTTL(v);
                 try { localStorage.setItem('logsCacheTTLms', String(v)); } catch(_) {}
               }}
-              className="form-control form-control-sm"
-              style={{width:90}}
             />
           </div>
 
           {(storeProgress.running || storeProgress.percent === 100) && (
             <div className="d-flex align-items-center" style={{ gap: 6 }}>
               <div style={{ width: 150 }}>
-                <div className="progress" role="status" aria-live="polite" aria-label="Dashboard synchronization progress" style={{ height: 14 }}>
+                <div className="progress" style={{ height: 14 }}>
                   <div
                     className={`progress-bar ${storeProgress.running ? 'progress-bar-striped progress-bar-animated' : ''}`}
                     role="progressbar"
-                    style={{ width: `${Math.max(0, Math.min(100, storeProgress.percent))}%` }}
+                    style={{ width: `${storeProgress.percent}%` }}
                     aria-valuenow={storeProgress.current}
                     aria-valuemin={0}
                     aria-valuemax={storeProgress.total}
@@ -1075,64 +955,43 @@ function Main() {
                 </div>
               </div>
               {(!storeProgress.running && storeProgress.percent === 100) && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-success"
+                <AppButton
+                  aria-label="Reset import progress"
                   onClick={() => setStoreProgress({ current: 0, total: 0, percent: 0, running: false })}
                   title="Réinitialiser la barre de progression"
-                  aria-label="Dismiss completed synchronization progress"
                 >
                   ✅
-                </button>
+                </AppButton>
               )}
             </div>
           )}
         </div>
       </div>
-  {/* Modal for Autocomplete */}
-      {showAutocomplete && (
-        <div
-          className="modal show"
-          tabIndex="-1"
-          style={{ display: 'block', background: 'rgba(0,0,0,0.5)' }}
-          onClick={() => setShowAutocomplete(false)}
-        >
-          <div
-            className="modal-dialog modal-lg"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="modal-content">
-              <div className="modal-header">
-                <h5 className="modal-title">Item Prices</h5>
-                <button type="button" className="btn-close" onClick={() => setShowAutocomplete(false)}></button>
-              </div>
-              <div className="modal-body">
-                <div className="d-flex align-items-start" style={{ gap: 16 }}>
-                  {/* Suspense wrapper pour chargement lazy de Autocomplete */}
-                  <Suspense fallback={<div><img src="/images/loader.gif" alt="Chargement..." style={{ maxWidth: '80px' }} /></div>}>
-                    <Autocomplete
-                      token={token}
-                      watchedItems={watchedItems}
-                      onWatch={(itemId) => { try { wsBazaar.send(JSON.stringify({ type: 'watch', itemId })); } catch {} }}
-                      onUnwatch={(itemId) => { try { wsBazaar.send(JSON.stringify({ type: 'unwatch', itemId })); } catch {}; setWatchedItems(prev => prev.filter(id => id !== itemId)); }}
-                      sendWs={sendWithPulse}
-                      wsMessages={wsMain.messages}
-                      filterType={selectedItemType}
-                    />
-                  </Suspense>
-                  <Suspense fallback={<div style={{ minWidth: 220, textAlign: 'center' }}><img src="/images/loader.gif" alt="Chargement..." style={{ maxWidth: '60px' }} /></div>}>
-                    <ItemsTypeDropdown
-                      wsMessages={wsMain.messages}
-                      value={selectedItemType}
-                      onTypeChange={setSelectedItemType}
-                    />
-                  </Suspense>
-                </div>
-              </div>
-            </div>
-          </div>
+    </>
+  )}
+      <AppDialog open={showAutocomplete} onClose={() => setShowAutocomplete(false)} title="Item Prices" wide>
+        <div className="d-flex align-items-start flex-wrap gap-3">
+          {/* Suspense wrapper pour chargement lazy de Autocomplete */}
+          <Suspense fallback={<div><img src="/images/loader.gif" alt="Chargement..." style={{ maxWidth: '80px' }} /></div>}>
+            <Autocomplete
+              token={token}
+              watchedItems={watchedItems}
+              onWatch={(itemId) => { try { wsBazaar.send(JSON.stringify({ type: 'watch', itemId })); } catch {} }}
+              onUnwatch={(itemId) => { try { wsBazaar.send(JSON.stringify({ type: 'unwatch', itemId })); } catch {}; setWatchedItems(prev => prev.filter(id => id !== itemId)); }}
+              sendWs={sendWithPulse}
+              wsMessages={wsMain.messages}
+              filterType={selectedItemType}
+            />
+          </Suspense>
+          <Suspense fallback={<div style={{ minWidth: 220, textAlign: 'center' }}><img src="/images/loader.gif" alt="Chargement..." style={{ maxWidth: '60px' }} /></div>}>
+            <ItemsTypeDropdown
+              wsMessages={wsMain.messages}
+              value={selectedItemType}
+              onTypeChange={setSelectedItemType}
+            />
+          </Suspense>
         </div>
-      )}
+      </AppDialog>
       {showAccessKeys && (
         <Suspense fallback={null}>
           <AccessKeyManager
@@ -1144,15 +1003,13 @@ function Main() {
       )}
       {token && (
         <div className="d-flex mb-3" style={{ gap: 6 }}>
-          <button onClick={handleLogout} className="btn btn-secondary btn-sm w-100" style={{ padding: '6px 10px' }}>Logout</button>
+          <AppButton onClick={handleLogout} className="w-full sm:w-auto">Logout</AppButton>
       
         </div>
       )}
   {/* Toasts montés via portail, isolés des re-renders coûteux */}
   <ToastHost />
   {/* Audio supprimé */}
-    </>
-  )}
       </div>
     </div>
   );

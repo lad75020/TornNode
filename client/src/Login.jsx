@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { AppButton, AppInput } from '@/components/AppControls.jsx';
 import {
   describeAccessKeyError,
   getAccessKeySupport,
@@ -14,10 +15,9 @@ export default function Login({ darkMode }) {
   const [error, setError] = useState('');
   const accessKeySupport = getAccessKeySupport();
 
-  const finishLogin = () => {
-    // The HttpOnly server session cookie is authoritative; do not retain a
-    // browser-readable bearer token.
-    window.location.assign('/');
+  const finishLogin = (token) => {
+    try { localStorage.setItem('jwt', token); } catch (_) {}
+    window.location.href = '/';
   };
 
   const onSubmit = async (event) => {
@@ -36,8 +36,8 @@ export default function Login({ darkMode }) {
         body: JSON.stringify({ username, passkey })
       });
       const data = await res.json().catch(() => ({}));
-      if (data?.success) {
-        finishLogin();
+      if (data?.success && data?.token) {
+        finishLogin(data.token);
       } else {
         setError(data?.message || 'Authentication failed');
       }
@@ -53,8 +53,8 @@ export default function Login({ darkMode }) {
     setAccessKeyLoading(true);
     try {
       const data = await loginWithAccessKey();
-      if (data?.success) {
-        finishLogin();
+      if (data?.token) {
+        finishLogin(data.token);
       } else {
         setError('Access key login failed');
       }
@@ -66,7 +66,7 @@ export default function Login({ darkMode }) {
   };
 
   return (
-    <div className={`d-flex align-items-center justify-content-center ${darkMode ? 'dark-mode' : 'light-mode'}`} style={{ minHeight: '100vh', padding: 16 }}>
+    <div data-bs-theme={darkMode ? 'dark' : 'light'} className={`d-flex align-items-center justify-content-center overflow-x-clip ${darkMode ? 'dark-mode' : 'light-mode'}`} style={{ minHeight: '100vh', padding: 16 }}>
       <div className="card" style={{ maxWidth: 420, width: '100%', ...(darkMode ? { background: '#1b1b1b', color: '#e0e0e0', border: '1px solid #2a2a2a' } : {}) }}>
         <div className="card-body">
           <h5 className="card-title" style={{ marginBottom: 12 }}>Login</h5>
@@ -80,34 +80,30 @@ export default function Login({ darkMode }) {
           <form onSubmit={onSubmit}>
             <div className="mb-3">
               <label className="form-label" htmlFor="login-username">Username</label>
-              <input
-                type="text"
+              <AppInput
                 id="login-username"
-                className="form-control"
+                name="username"
+                type="text"
                 value={username}
-                onChange={(event) => setUsername(event.target.value)}
+                onValueChange={setUsername}
                 autoComplete="username"
-                required
-                aria-describedby={error ? 'login-error' : undefined}
                 disabled={loading || accessKeyLoading}
               />
             </div>
             <div className="mb-3">
-              <label className="form-label" htmlFor="login-passkey">Password</label>
-              <input
+              <label className="form-label" htmlFor="login-password">Password</label>
+              <AppInput
+                id="login-password"
+                name="passkey"
                 type="password"
-                id="login-passkey"
-                className="form-control"
                 value={passkey}
-                onChange={(event) => setPasskey(event.target.value)}
+                onValueChange={setPasskey}
                 autoComplete="current-password"
-                required
-                aria-describedby={error ? 'login-error' : undefined}
                 disabled={loading || accessKeyLoading}
               />
             </div>
             {error && (
-              <div id="login-error" className="alert alert-danger py-2" role="alert" aria-live="polite" style={{ fontSize: 13 }}>
+              <div className="alert alert-danger py-2" role="alert" style={{ fontSize: 13 }}>
                 {error}
               </div>
             )}
@@ -117,19 +113,18 @@ export default function Login({ darkMode }) {
               </div>
             )}
             <div className="d-flex justify-content-between align-items-center" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <Link to="/public-bazaar" className="btn btn-outline-secondary" aria-label="Open public market page">
+              <AppButton asChild aria-label="Open public market page"><Link to="/public-bazaar">
                 View Market (public)
-              </Link>
+              </Link></AppButton>
               <div className="d-flex" style={{ gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                <button type="button" className="btn btn-outline-primary" disabled={accessKeyLoading || loading || !accessKeySupport.supported} onClick={onAccessKeyLogin}>
+                <AppButton disabled={accessKeyLoading || loading || !accessKeySupport.supported} onClick={onAccessKeyLogin}>
                   {accessKeyLoading ? 'Waiting…' : 'Use access key'}
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={loading || accessKeyLoading}>
+                </AppButton>
+                <AppButton type="submit" tone="primary" disabled={loading || accessKeyLoading}>
                   {loading ? 'Signing in…' : 'Sign in'}
-                </button>
+                </AppButton>
               </div>
             </div>
-            {loading && <p className="mt-2 mb-0" role="status">Signing in, please wait…</p>}
           </form>
           <p style={{ marginTop: 14, marginBottom: 0, fontSize: 13, opacity: 0.75 }}>
             Add access keys after signing in once with your password.

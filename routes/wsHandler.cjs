@@ -1,7 +1,15 @@
 // wsHandler.js
 const socketEvents = require('../socketEvents.cjs');
-const dailyPriceAverager = require('../dailyPriceAverager.cjs');
+const runDailyPriceAverager = require('../utils/runDailyPriceAverager.cjs');
 const { User, connectSessionsDb } = require('../utils/userModel.cjs');
+const {
+    consumeCommand,
+    getCommandType,
+    isAdmin,
+    isAdminCommand
+} = require('../utils/wsCommandGuard.cjs');
+
+const MAX_WS_MESSAGE_CHARS = 64 * 1024;
 
 function getJwtUserId(req) {
     if (!req || !req.user) return null;
@@ -16,19 +24,9 @@ function normalizeUserId(rawUserId) {
     return Number.isFinite(numeric) ? numeric : text;
 }
 
-async function authorizeSocket(fastify, socket, request, { checkSession = false, allowAnonymous = false } = {}) {
-    if (allowAnonymous) return true;
-    let result;
-    try { result = await fastify.authSessions.validateAndRenew(request); } catch (_) { result = { ok: false }; }
-    if (result.ok) return true;
-    try { socket.send(JSON.stringify(checkSession ? { session_active: false } : { type: 'auth', ok: false, error: 'unauthenticated' })); } catch {}
-    try { socket.close(4401, 'unauthenticated'); } catch {}
-    return false;
-}
 module.exports = (fastify, isTest) => {
     fastify.register(async function (fastify) {
     fastify.get('/ws', {
-       
         websocket: true,
         config: {
             rateLimit: {
@@ -36,16 +34,7 @@ module.exports = (fastify, isTest) => {
                 timeWindow: '1 minute'
             }
         }
-   ,
-        config: {
-            rateLimit: {
-                max: 60,
-                timeWindow: '1 minute'
-            }
-        }
-    }, async (socket , req /*, reply */ ) => {
-            if (!await authorizeSocket(fastify, socket, req)) return;
-            fastify.authSessions.registerSocket?.(req, socket);
+    }, (socket , req /*, reply */ ) => {
             const connId = Date.now().toString(36)+Math.random().toString(36).slice(2,7);
             const PING_INTERVAL = parseInt(process.env.WS_PING_INTERVAL_MS || '30000');
             const PONG_TIMEOUT = parseInt(process.env.WS_PONG_TIMEOUT_MS || (PING_INTERVAL * 2).toString());
@@ -58,12 +47,8 @@ module.exports = (fastify, isTest) => {
                 if (!req.session) req.session = {};
                 if (!req.session.userID) {
                     const jwtUserId = normalizeUserId(getJwtUserId(req));
-                    if (jwtUserId != null) {
-                        req.session.userID = jwtUserId;
-                        req.session.userId = jwtUserId;
-                    }
+                    if (jwtUserId != null) req.session.userID = jwtUserId;
                 }
-                if (!req.session.userId && req.session.userID) req.session.userId = normalizeUserId(req.session.userID);
             } catch {}
 
             async function ensureSocketSession() {
@@ -73,8 +58,7 @@ module.exports = (fastify, isTest) => {
                     if (candidateUserId == null) return false;
 
                     if (!req.session) req.session = {};
-                    req.session.userID = candidateUserId;
-                    req.session.userId = candidateUserId;
+                    if (!req.session.userID) req.session.userID = candidateUserId;
 
                     if (!req.__wsSessionHydrationPromise) {
                         req.__wsSessionHydrationPromise = (async () => {
@@ -89,7 +73,6 @@ module.exports = (fastify, isTest) => {
                             }
 
                             req.session.userID = user.id;
-                            req.session.userId = user.id;
                             req.session.username = user.username;
                             req.session.userType = user.type;
                             req.session.TornAPIKey = user.TornAPIKey;
@@ -113,13 +96,16 @@ module.exports = (fastify, isTest) => {
             }
 
             socketEvents.emit('newSocket', socket, req);
-            // The authenticated server session is the sole identity source.
+            // Envoyer l'userID au front pour usage localStorage
             try {
-                if (req?.session?.userId) {
+                if (req?.session?.userID) {
                     // Création structure DB user (asynchrone sans bloquer l'envoi du message)
                     const ensureUserDbStructure = require('../utils/ensureUserDbStructure.cjs');
-                    ensureUserDbStructure(fastify, req.session.userId, fastify.log).catch(()=>{});
-                    socket.send(JSON.stringify({ type:'session', userID: req.session.userId, time: Date.now() }));
+                    ensureUserDbStructure(fastify, req.session.userID, fastify.log).catch(()=>{});
+                    socket.send(JSON.stringify({ type:'session', userID: req.session.userID, time: Date.now() }));
+                } else if (req?.authError) {
+                    // Retourner l'erreur côté client mais ne pas fermer brutalement
+                    try { socket.send(JSON.stringify({ type:'auth', ok:false, error:req.authError })); } catch {}
                 }
             } catch(_){ }
 
@@ -141,14 +127,6 @@ module.exports = (fastify, isTest) => {
 
             socket.on('close', (code, reason) => {
                 clearInterval(pingInterval);
-                socket.__stopImport = socket.__stopImport || {};
-                socket.__stopImport.logs = true;
-                socket.__stopImport.attacks = true;
-                socket.__deferredTornAttacks = false;
-                if (socket.__attacksWatchdog) {
-                    clearTimeout(socket.__attacksWatchdog);
-                    delete socket.__attacksWatchdog;
-                }
                 fastify.log.info(`[ws] close code=${code} reason=${reason}`);
             });
 
@@ -172,19 +150,10 @@ module.exports = (fastify, isTest) => {
                     msg = '';
                 }
                 const message = msg.trim();
-                if (message === 'destroySession') socket.__authDestroying = true;
-                if (socket.__authDestroying && message !== 'destroySession') {
-                    try { socket.send(JSON.stringify({ type: 'auth', ok: false, error: 'unauthenticated' })); } catch {}
-                    try { socket.close(4401, 'unauthenticated'); } catch {}
+                if (message.length > MAX_WS_MESSAGE_CHARS) {
+                    fastify.log.warn({ connId, len: message.length }, '[ws] oversized message rejected');
+                    try { socket.close(1009, 'Message too large'); } catch (_) {}
                     return;
-                }
-                if (!await authorizeSocket(fastify, socket, req, { checkSession: message === 'checkSession' })) return;
-                // Browser-boundary tests exercise session validation and logout only.
-                // Suppress unrelated private data jobs so isolated synthetic users
-                // cannot trigger production work or external API/database access.
-                if (isTest && !['ping', 'checkSession', 'destroySession'].includes(message)) return;
-                if (message.length > 1000) {
-                    fastify.log.warn({ connId, len: message.length }, '[ws] message truncated');
                 }
                 fastify.log.debug({ connId, size: message.length, isBinary }, '[ws] received');
 
@@ -199,42 +168,98 @@ module.exports = (fastify, isTest) => {
                         break;
                 }
 
-                await ensureSocketSession();
+                const isAuthenticated = await ensureSocketSession();
+                if (!isAuthenticated && message !== 'checkSession') {
+                    try {
+                        socket.send(JSON.stringify({ type: 'auth', ok: false, error: 'authentication required' }));
+                    } catch (_) {}
+                    return;
+                }
+
+                const commandType = getCommandType(message);
+                if (isAdminCommand(commandType) && !isAdmin(req.session)) {
+                    try {
+                        socket.send(JSON.stringify({ type: commandType, ok: false, error: 'admin authorization required' }));
+                    } catch (_) {}
+                    return;
+                }
+
+                const userId = req?.session?.userID || getJwtUserId(req);
+                const commandLimit = consumeCommand(userId || `socket:${connId}`, commandType);
+                if (!commandLimit.allowed) {
+                    try {
+                        socket.send(JSON.stringify({
+                            type: commandType,
+                            ok: false,
+                            error: 'rate limit exceeded',
+                            retryAfterMs: commandLimit.retryAfterMs
+                        }));
+                    } catch (_) {}
+                    return;
+                }
 
                 switch (message) {
                     case 'torn':
                         fastify.log.info({ connId }, '[ws] torn command');
-                        if (socket.__importingLogs) {
-                            try { socket.send(JSON.stringify({ type: 'importProgress', kind: 'logs', error: 'already_running', phase: 'rejected' })); } catch (_) {}
-                            return;
-                        }
-                        socket.__importingLogs = true;
-                        socket.__logsProgress = 0;
-                        socket.__logsImportStartedAt = Date.now();
-                        try { require('../ws/wsTorn.cjs')(socket, req, fastify, { managedByRouter: true }); } catch (e) {
-                            socket.__importingLogs = false;
-                            fastify.log.error(`[ws] torn handler error: ${e.message}`);
-                            try { socket.send(JSON.stringify({ type: 'importProgress', kind: 'logs', error: 'Synchronization could not be completed. Please retry.' })); } catch (_) {}
-                        }
+                                                // Marquer l'état d'import logs + suivi progress
+                                                socket.__importingLogs = true;
+                                                socket.__logsProgress = 0;
+                                                socket.__logsImportStartedAt = Date.now();
+                                                // Wrapper pour intercepter les messages sortants progress  (monkey-patch temporaire send)
+                                                const origSend = socket.send.bind(socket);
+                                                socket.send = function patchedSend(payload, ...rest) {
+                                                    try {
+                                                        if (typeof payload === 'string' && payload.startsWith('{')) {
+                                                            try {
+                                                                const j = JSON.parse(payload);
+                                                                if (j && j.type === 'importProgress' && j.kind === 'logs' && typeof j.percent === 'number') {
+                                                                    socket.__logsProgress = j.percent;
+                                                                    if (socket.__logsProgress >= 100 && socket.__importingLogs) {
+                                                                        // Fin import logs: restaurer send
+                                                                        socket.__importingLogs = false;
+                                                                        socket.send = origSend;
+                                                                        // Déclenche attacks si demandé ou auto si pas de demande explicite déjà en file
+                                                                        if (socket.__deferredTornAttacks || socket.__autoTriggerAttacksAfterLogs) {
+                                                                            const shouldAuto = socket.__deferredTornAttacks || socket.__autoTriggerAttacksAfterLogs;
+                                                                            socket.__deferredTornAttacks = false;
+                                                                            socket.__autoTriggerAttacksAfterLogs = false;
+                                                                            try { require('../ws/wsTornAttacks.cjs')(socket, req, fastify); } catch(e){ fastify.log.error(e); }
+                                                                        }
+                                                                    }
+                                                                } else if (j && j.type === 'importedData' && typeof j.logsImported === 'number') {
+                                                                    // Log importedData (ancienne logique) -> rien, géré par percent maintenant
+                                                                }
+                                                            } catch { /* ignore parse */ }
+                                                        }
+                                                    } catch {}
+                                                    return origSend(payload, ...rest);
+                                                };
+                                                // Lancer import logs
+                                                require('../ws/wsTorn.cjs')(socket, req, fastify);
                         return;
                     case 'tornAttacks':
-                        if (socket.__importingLogs) {
-                            fastify.log.info({ connId, progress: socket.__logsProgress }, '[ws] tornAttacks command deferred (logs importing)');
-                            socket.__deferredTornAttacks = true;
-                            try { socket.send(JSON.stringify({ type:'deferred', reason:'logsImportInProgress', target:'tornAttacks', progress: socket.__logsProgress })); } catch (_) {}
-                            if (!socket.__attacksWatchdog) {
-                                socket.__attacksWatchdog = setTimeout(() => {
-                                    if (socket.__importingLogs) {
-                                        fastify.log.warn({ connId }, '[ws] cancelling deferred attacks after log timeout');
-                                        socket.__stopImport = socket.__stopImport || {};
-                                        socket.__stopImport.logs = true;
-                                    }
-                                }, Number(process.env.ATTACKS_DEFER_TIMEOUT_MS || 45000));
-                            }
-                            return;
-                        }
-                        fastify.log.info({ connId }, '[ws] tornAttacks command');
-                        try { require('../ws/wsTornAttacks.cjs')(socket, req, fastify); } catch(e){ fastify.log.error(e); }
+                                                if (socket.__importingLogs) {
+                                                        // Toujours différer jusqu'à >=100% ou timeout
+                                                        fastify.log.info({ connId, progress: socket.__logsProgress }, '[ws] tornAttacks command deferred (logs importing)');
+                                                        socket.__deferredTornAttacks = true;
+                                                        try { socket.send(JSON.stringify({ type:'deferred', reason:'logsImportInProgress', target:'tornAttacks', progress: socket.__logsProgress })); } catch {}
+                                                        // Mettre en place un watchdog timeout si jamais 100% ne vient pas (ex: import très court ou bloqué)
+                                                        if (!socket.__attacksWatchdog) {
+                                                            socket.__attacksWatchdog = setTimeout(() => {
+                                                                if (socket.__importingLogs && socket.__logsProgress < 100) {
+                                                                    fastify.log.warn({ connId, progress: socket.__logsProgress }, '[ws] attacks watchdog firing before 100%');
+                                                                    socket.__autoTriggerAttacksAfterLogs = true; // se déclenchera quand patch send voit 100%
+                                                                }
+                                                            }, Number(process.env.ATTACKS_DEFER_TIMEOUT_MS || 45000));
+                                                        }
+                                                        return;
+                                                }
+                                                if (socket.__logsProgress != null && socket.__logsProgress < 100) {
+                                                        // Cas où import s’est terminé sans atteindre 100 (edge) -> forcer log puis lancer
+                                                        fastify.log.warn({ connId, progress: socket.__logsProgress }, '[ws] tornAttacks started with progress<100 (edge)');
+                                                }
+                                                fastify.log.info({ connId }, '[ws] tornAttacks command (logs completed)');
+                                                try { require('../ws/wsTornAttacks.cjs')(socket, req, fastify); } catch(e){ fastify.log.error(e); }
                         return;
                     case 'checkSession':
                         fastify.log.info({ connId }, '[ws] checkSession command');
@@ -253,7 +278,7 @@ module.exports = (fastify, isTest) => {
                         return;
                     case 'destroySession':
                         fastify.log.info({ connId }, '[ws] destroySession command');
-                        await require('../ws/wsDestroySession.cjs')(socket, req, fastify);
+                        require('../ws/wsDestroySession.cjs')(socket, req);
                         return;
                     case 'deduplicate':
                         fastify.log.info({ connId }, '[ws] deduplicate command');
@@ -428,18 +453,24 @@ module.exports = (fastify, isTest) => {
                                     } else if (parsed.type === "stopImport") {
                                       // Définir les flags d'arrêt pour les imports en cours
                                       try {
-                                        const requestedKinds = Array.isArray(parsed.kinds)
+                                        const kinds = Array.isArray(
+                                          parsed.kinds,
+                                        )
                                           ? parsed.kinds
-                                          : ['logs', 'attacks'];
-                                        const kinds = requestedKinds.filter(kind => kind === 'logs' || kind === 'attacks');
-                                        socket.__stopImport = socket.__stopImport || {};
-                                        kinds.forEach(kind => { socket.__stopImport[kind] = true; });
+                                          : ["logs", "attacks"];
+                                        socket.__stopImport =
+                                          socket.__stopImport || {};
+                                        kinds.forEach((k) => {
+                                          socket.__stopImport[k] = true;
+                                        });
                                         try {
-                                          socket.send(JSON.stringify({
-                                            type: 'stopImportAck',
-                                            kinds,
-                                            time: Date.now(),
-                                          }));
+                                          socket.send(
+                                            JSON.stringify({
+                                              type: "stopImportAck",
+                                              kinds,
+                                              time: Date.now(),
+                                            }),
+                                          );
                                         } catch (_) {}
                                       } catch (e) {
                                         fastify.log.error(e);
@@ -450,10 +481,21 @@ module.exports = (fastify, isTest) => {
                                     ) {
                                       (async () => {
                                         try {
-                                          await dailyPriceAverager({
+                                          const started = await runDailyPriceAverager({
                                             redisClient: fastify.redis,
                                             fastify,
                                           });
+                                          if (!started) {
+                                            try {
+                                              socket.send(JSON.stringify({
+                                                type: "dailyPriceAverage",
+                                                ok: false,
+                                                error: "already running",
+                                                time: Date.now(),
+                                              }));
+                                            } catch (_) {}
+                                            return;
+                                          }
                                           const resp = {
                                             type: "dailyPriceAverage",
                                             ok: true,
@@ -661,4 +703,3 @@ module.exports = (fastify, isTest) => {
         });
     });
 };
-module.exports.authorizeSocket = authorizeSocket;

@@ -1,3 +1,5 @@
+import { AppButton, AppInput } from '@/components/AppControls.jsx';
+import { Checkbox } from '@/components/liquid-glass/controls/Checkbox';
 import { useEffect, useRef, useState } from 'react';
 import JsonPreview from './JsonPreview.jsx';
 
@@ -268,28 +270,25 @@ export default function WsTornTestPage({ wsStatus, wsMessages = [], sendWs, dark
       <form className="row g-2 align-items-end mb-3" onSubmit={handleCall}>
         <div className="col-auto">
           <label className="form-label mb-1" htmlFor="ws-torn-from">From (unix sec)</label>
-          <input
+          <AppInput
             id="ws-torn-from"
             type="number"
-            className="form-control form-control-sm"
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
+            value={String(from)}
+            onValueChange={setFrom}
           />
         </div>
         <div className="col-auto">
           <label className="form-label mb-1" htmlFor="ws-torn-to">To (unix sec)</label>
-          <input
+          <AppInput
             id="ws-torn-to"
             type="number"
-            className="form-control form-control-sm"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
+            value={String(to)}
+            onValueChange={setTo}
           />
         </div>
         <div className="col-auto d-flex" style={{ gap: 8 }}>
-          <button
+          <AppButton
             type="button"
-            className="btn btn-outline-secondary btn-sm"
             onClick={() => {
               const r = toNowRange(3600);
               setFrom(r.from);
@@ -297,14 +296,14 @@ export default function WsTornTestPage({ wsStatus, wsMessages = [], sendWs, dark
             }}
           >
             Last 1h
-          </button>
-          <button
+          </AppButton>
+          <AppButton
             type="submit"
-            className="btn btn-primary btn-sm"
+            tone="primary"
             disabled={pending || wsStatus !== 'open'}
           >
             {pending ? 'Loading...' : 'Call wsTorn'}
-          </button>
+          </AppButton>
         </div>
       </form>
 
@@ -337,30 +336,28 @@ export default function WsTornTestPage({ wsStatus, wsMessages = [], sendWs, dark
       <form className="row g-2 align-items-end mb-3" onSubmit={handleStatsCall}>
         <div className="col-auto">
           <label className="form-label mb-1" htmlFor="ws-stats-cat">Cat (required)</label>
-          <input
+          <AppInput
             id="ws-stats-cat"
             type="text"
-            className="form-control form-control-sm"
             value={statsCat}
-            onChange={(e) => setStatsCat(e.target.value)}
+            onValueChange={setStatsCat}
             placeholder="all"
           />
         </div>
         <div className="col-auto d-flex" style={{ gap: 8 }}>
-          <button
+          <AppButton
             type="button"
-            className="btn btn-outline-secondary btn-sm"
             onClick={() => setStatsCat('all')}
           >
             Use all
-          </button>
-          <button
+          </AppButton>
+          <AppButton
             type="submit"
-            className="btn btn-primary btn-sm"
+            tone="primary"
             disabled={statsPending || wsStatus !== 'open'}
           >
             {statsPending ? 'Loading...' : 'Call wsStats'}
-          </button>
+          </AppButton>
         </div>
       </form>
 
@@ -391,27 +388,16 @@ export default function WsTornTestPage({ wsStatus, wsMessages = [], sendWs, dark
       <h5 className="mb-3">ws Company All-in-One Test</h5>
       <form className="row g-2 align-items-end mb-3" onSubmit={handleCompanyCall}>
         <div className="col-auto">
-          <div className="form-check">
-            <input
-              id="ws-company-force-details"
-              className="form-check-input"
-              type="checkbox"
-              checked={companyForceDetails}
-              onChange={(e) => setCompanyForceDetails(!!e.target.checked)}
-            />
-            <label className="form-check-label" htmlFor="ws-company-force-details">
-              Force companyDetails fetch
-            </label>
-          </div>
+          <Checkbox checked={companyForceDetails} onChange={setCompanyForceDetails} label="Force companyDetails fetch" />
         </div>
         <div className="col-auto d-flex" style={{ gap: 8 }}>
-          <button
+          <AppButton
             type="submit"
-            className="btn btn-primary btn-sm"
+            tone="primary"
             disabled={companyPending || wsStatus !== 'open'}
           >
             {companyPending ? 'Loading...' : 'Load Company Data'}
-          </button>
+          </AppButton>
         </div>
       </form>
 
@@ -442,14 +428,14 @@ export default function WsTornTestPage({ wsStatus, wsMessages = [], sendWs, dark
       <h5 className="mb-3">Point Price vs Plushies (10 points)</h5>
       <div className="row g-2 align-items-end mb-3">
         <div className="col-auto d-flex" style={{ gap: 8 }}>
-          <button
+          <AppButton
             type="button"
-            className="btn btn-primary btn-sm"
+            tone="primary"
             disabled={pointPending || wsStatus !== 'open'}
             onClick={handlePointPriceRefresh}
           >
             {pointPending ? 'Loading...' : 'Refresh Point Price'}
-          </button>
+          </AppButton>
         </div>
       </div>
 

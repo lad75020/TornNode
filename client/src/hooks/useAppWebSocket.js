@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { appendBoundedMessage } from './wsMessageBuffer.mjs';
 
 export default function useAppWebSocket(
   path,
-  enabled,
-  onUnauthorized,
+  token,
   { heartbeatMs = 25000, reconnectMs = 1000, maxMessages = 800 } = {}
 ) {
   const wsRef = useRef(null);
@@ -11,7 +11,7 @@ export default function useAppWebSocket(
   const [status, setStatus] = useState('closed');
 
   useEffect(() => {
-    if (!enabled) {
+    if (!token) {
       if (wsRef.current) {
         try { wsRef.current.close(); } catch {}
         wsRef.current = null;
@@ -20,6 +20,8 @@ export default function useAppWebSocket(
     }
     let shouldReconnect = true;
     let pingTimer;
+    let reconnectTimer;
+    let socket;
 
     function resolveWsBase() {
       try {
@@ -33,37 +35,68 @@ export default function useAppWebSocket(
 
     function open() {
       const base = resolveWsBase();
-      const url = `${base}${path}`;
-      try { wsRef.current = new WebSocket(url); } catch { schedule(); return; }
-      wsRef.current.onopen = () => {
+      const url = `${base}${path}?token=${encodeURIComponent(token)}`;
+      let nextSocket;
+      try {
+        nextSocket = new WebSocket(url);
+        socket = nextSocket;
+        wsRef.current = nextSocket;
+      } catch {
+        schedule();
+        return;
+      }
+      nextSocket.onopen = () => {
+        if (nextSocket !== wsRef.current) return;
         setStatus('open');
         if (heartbeatMs) {
           pingTimer = setInterval(() => {
-            try { if (wsRef.current?.readyState === 1) wsRef.current.send('ping'); } catch {}
+            try { if (nextSocket.readyState === 1) nextSocket.send('ping'); } catch {}
           }, heartbeatMs);
         }
       };
-      wsRef.current.onmessage = (ev) => {
+      nextSocket.onmessage = (ev) => {
+        if (nextSocket !== wsRef.current) return;
         if (ev.data === 'pong') return;
-        setMessages(prev => {
-          const max = Number(maxMessages) > 0 ? Number(maxMessages) : 800;
-          let base = prev;
-          if (base.length >= max) base = base.slice(-max + 1);
-          return [...base, ev.data];
-        });
+        // Capture userID session message et stocker
+        try {
+          if (typeof ev.data === 'string' && ev.data.startsWith('{')) {
+            const parsed = JSON.parse(ev.data);
+            if (parsed && parsed.type === 'session' && parsed.userID) {
+              try { if (!localStorage.getItem('userID')) localStorage.setItem('userID', String(parsed.userID)); } catch {}
+            }
+          }
+        } catch {}
+        setMessages(prev => appendBoundedMessage(prev, ev.data, maxMessages));
       };
-      wsRef.current.onclose = (event) => {
+      nextSocket.onclose = () => {
+        if (nextSocket !== wsRef.current) return;
         cleanup();
-        if (event.code === 4401) { shouldReconnect = false; onUnauthorized?.(); return; }
         if (shouldReconnect) schedule();
       };
-      wsRef.current.onerror = () => { try { wsRef.current.close(); } catch {}; };
+      nextSocket.onerror = () => {
+        if (nextSocket !== wsRef.current) return;
+        try { nextSocket.close(); } catch {}
+      };
     }
-    function schedule() { setTimeout(() => { if (shouldReconnect) open(); }, reconnectMs); }
+    function schedule() {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined;
+        if (shouldReconnect) open();
+      }, reconnectMs);
+    }
     function cleanup() { setStatus('closed'); if (pingTimer) clearInterval(pingTimer); }
     open();
-    return () => { shouldReconnect = false; cleanup(); try { wsRef.current?.close(); } catch {}; wsRef.current = null; };
-  }, [path, enabled, onUnauthorized, heartbeatMs, reconnectMs]);
+    return () => {
+      shouldReconnect = false;
+      clearTimeout(reconnectTimer);
+      if (wsRef.current === socket) {
+        cleanup();
+        try { socket?.close(); } catch {}
+        wsRef.current = null;
+      }
+    };
+  }, [path, token, heartbeatMs, reconnectMs, maxMessages]);
 
   const send = useCallback((msg) => { try { if (wsRef.current?.readyState === 1) wsRef.current.send(msg); } catch {} }, []);
   return { wsRef, messages, status, send, setMessages };

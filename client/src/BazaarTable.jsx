@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { openDB } from 'idb';
+import { openItemsDatabase } from './itemsDatabase.js';
+import { AppButton, AppInput } from '@/components/AppControls.jsx';
 
 /**
  * Tableau réutilisable d'affichage des listings bazaar surveillés.
@@ -27,13 +28,7 @@ export default function BazaarTable({
 
   async function updateItemPriceInIDB(id, name, price) {
     try {
-      const db = await openDB('ItemsDB', 1, {
-        upgrade(db) {
-          if (!db.objectStoreNames.contains('items')) {
-            db.createObjectStore('items', { keyPath: 'id' });
-          }
-        }
-      });
+      const db = await openItemsDatabase();
       const tx = db.transaction('items', 'readwrite');
       const store = tx.store;
       const existing = await store.get(id) || { id };
@@ -91,14 +86,7 @@ export default function BazaarTable({
     }
   }, [priceChanges, bazaarRows, watchedItems]);
   const rows = bazaarRows.filter(r => watchedItems.includes(r.itemId));
-  if (!rows.length) {
-    if (!watchedItems.length) return null;
-    return (
-      <div role="status" style={{ marginBottom: 16, opacity: 0.75 }}>
-        No current bazaar listing is available for the watched items.
-      </div>
-    );
-  }
+  if (!rows.length) return null;
   return (
     <div className="mb-4">
       <h5>Market Lowest price</h5>
@@ -117,11 +105,8 @@ export default function BazaarTable({
           </thead>
           <tbody>
             {rows.map((r, i) => {
-              const threshold = Number(priceThresholds[r.itemId]);
-              const alert = Number.isFinite(r.price)
-                && Number.isFinite(threshold)
-                && threshold > 0
-                && r.price <= threshold;
+              const threshold = Number(priceThresholds[r.itemId] || 0);
+              const alert = r.price < threshold && threshold > 0;
               return (
                 <tr key={i} className={(alert ? 'bazaar-alert ' : '') + (blinkingItems.has(r.itemId) ? 'bazaar-blink' : '')}>
                   <td>
@@ -147,55 +132,46 @@ export default function BazaarTable({
                   </td>
                   <td>{r.quantity}</td>
                   <td>
-                    <input
+                    <AppInput
+                      size="sm"
                       type="text"
                       inputMode="numeric"
                       pattern="[0-9]*"
-                      value={priceThresholds[r.itemId] ?? 0}
-                      onChange={(e) => {
-                        const raw = (e.target.value || '').trim();
-                        const numeric = Number(raw);
-                        const invalid = raw === ''
-                          || raw.startsWith('-')
-                          || !Number.isFinite(numeric)
-                          || numeric <= 0;
-                        onThresholdChange(r.itemId, invalid ? 0 : numeric);
+                      aria-label={`Price threshold for ${r.itemName || `item ${r.itemId}`}`}
+                      value={String(priceThresholds[r.itemId] ?? 0)}
+                      onValueChange={(value) => {
+                        const digits = (value || '').replace(/\D+/g,'');
+                        onThresholdChange(r.itemId, digits === '' ? 0 : Number(digits));
                       }}
-                      style={{ width: '100%', fontSize: 11, padding: 2, textAlign:'right' }}
+                      className="w-full min-w-24"
+                      inputClassName="text-right"
                     />
                   </td>
                   <td>
-                    <button
+                    <AppButton
+                      size="sm"
+                      className="w-8 px-0!"
                       onClick={() => {
                         const url = `https://www.torn.com/page.php?sid=ItemMarket#/market/view=search&itemID=${r.itemId}`;
                         try { window.open(url, 'tornMarket', 'noopener,noreferrer'); } catch(_) {}
                       }}
-                      className="btn btn-sm btn-outline-primary"
-                      style={{ padding: '2px 6px', lineHeight: 1, display:'inline-flex', alignItems:'center', gap:2, fontSize:11 }}
                       title="Ouvrir la page market de cet item"
                       aria-label={`Open market for item ${r.itemId}`}
                     >
-                      <span style={{fontSize:12}}>↗</span>
-                    </button>
+                      <span aria-hidden="true">↗</span>
+                    </AppButton>
                   </td>
                   <td>
-                    <button
+                    <AppButton
+                      size="sm"
+                      tone="danger"
+                      className="w-8 px-0!"
                       onClick={() => onUnwatch(r.itemId)}
-                      style={{
-                        background: 'transparent',
-                        border: 'none',
-                        color: '#c40000',
-                        fontWeight: 700,
-                        fontSize: 14,
-                        lineHeight: 1,
-                        padding: 0,
-                        cursor: 'pointer'
-                      }}
                       aria-label={`Remove item ${r.itemId}`}
                       title="Stop watching"
                     >
-                      ✖
-                    </button>
+                      <span aria-hidden="true">✖</span>
+                    </AppButton>
                   </td>
                 </tr>
               );

@@ -1,20 +1,61 @@
-import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import { useMemo, useState } from 'react';
+import { AppButton, AppInput } from '@/components/AppControls.jsx';
 
-let cachedJsonView = null;
-async function ensureJsonView() {
-  if (cachedJsonView) return cachedJsonView;
-  const mod = await import('./jsonview.js');
-  cachedJsonView = mod.renderJSON ? mod : (mod.default ? mod.default : mod);
-  return cachedJsonView;
+const MAX_ARRAY_ITEMS = 1500;
+const PAGE_SIZE = 50;
+
+function JsonNode({ label, value, path, expanded, toggle }) {
+  const [offset, setOffset] = useState(0);
+  const branch = value !== null && typeof value === 'object';
+  const open = expanded.has(path);
+  const isList = Array.isArray(value);
+  const count = branch ? (isList ? value.length : Object.keys(value).length) : 0;
+  const start = isList ? Math.min(offset, Math.max(0, Math.floor((count - 1) / PAGE_SIZE) * PAGE_SIZE)) : 0;
+  return (
+    <li className="font-mono text-sm">
+      <div className="flex min-h-8 items-center gap-2">
+        {count > 0 && (
+          <AppButton size="sm" className="w-8 px-0!" pull={false}
+            aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={open} onClick={() => toggle(path)}>
+            <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+          </AppButton>
+        )}
+        <span className="font-semibold">{label}:</span>
+        <span className="min-w-0 wrap-anywhere opacity-80">{branch
+          ? `${isList ? 'Array' : 'Object'} (${count})`
+          : JSON.stringify(value)}</span>
+      </div>
+      {count > 0 && open && (
+        <ul className="list-none border-l border-current/20 pl-3">
+          {(isList
+            ? value.slice(start, start + PAGE_SIZE).map((child, index) => [String(start + index), child])
+            : Object.entries(value)
+          ).map(([key, child]) => (
+            <JsonNode key={key} label={key} value={child} path={`${path}[${JSON.stringify(key)}]`}
+              expanded={expanded} toggle={toggle} />
+          ))}
+          {isList && count > PAGE_SIZE && (
+            <li className="my-2 flex flex-wrap items-center gap-2">
+              <AppButton size="sm" disabled={start === 0} onClick={() => setOffset(start - PAGE_SIZE)}>Previous items</AppButton>
+              <span>{start + 1}–{Math.min(start + PAGE_SIZE, count)} of {count}</span>
+              <AppButton size="sm" disabled={start + PAGE_SIZE >= count} onClick={() => setOffset(start + PAGE_SIZE)}>Next items</AppButton>
+            </li>
+          )}
+        </ul>
+      )}
+    </li>
+  );
 }
 
 export default function JsonPreview({ value, className, style, enableFilter = true, filterPlaceholder = 'Filter (substring, case-insensitive)...' }) {
-  const containerRef = useRef(null);
-  const [failed, setFailed] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
   const [filter, setFilter] = useState('');
-  const jsonViewInstanceRef = useRef(null); // Store the jsonview instance to preserve expansion state
-  const lastRenderedValueRef = useRef(null); // Track the last rendered value to prevent unnecessary re-renders
+  const [expanded, setExpanded] = useState(() => new Set(['root']));
+  const toggle = path => setExpanded(current => {
+    const next = new Set(current);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    return next;
+  });
 
   const filteredValue = useMemo(() => {
     if (!filter || !value) return value;
@@ -48,115 +89,31 @@ export default function JsonPreview({ value, className, style, enableFilter = tr
     }
   }, [filter, value]);
 
-  useEffect(() => {
-    if (!containerRef.current) return;
-    let cancelled = false;
-    
-    // Create a stable string representation of the filtered value to compare
-    const currentValueStr = JSON.stringify(filteredValue);
-    
-    // Only re-render if the actual data has changed
-    if (lastRenderedValueRef.current === currentValueStr) {
-      return; // No change in data, skip re-rendering to preserve expansion state
+  const preview = useMemo(() => {
+    try {
+      const safe = JSON.parse(JSON.stringify(filteredValue ?? null, (_, node) => (
+        Array.isArray(node) && node.length > MAX_ARRAY_ITEMS
+          ? node.slice(0, MAX_ARRAY_ITEMS).concat([{ __truncated: true, originalLength: node.length }])
+          : node
+      )));
+      if (Array.isArray(safe?.items)) return { data: safe.items };
+      if (Array.isArray(safe?.object?.root?.items)) return { data: safe.object.root.items };
+      return { data: safe };
+    } catch (error) {
+      return { error: error.message };
     }
-    
-    // Capture current expansion state before clearing
-    const expansionState = {};
-    const captureExpansionState = (container) => {
-      const expandedNodes = container.querySelectorAll('.fa-caret-down');
-      expandedNodes.forEach((node) => {
-        const line = node.closest('.line');
-        if (line) {
-          const keyElement = line.querySelector('.json-key');
-          if (keyElement) {
-            const key = keyElement.textContent;
-            const depth = parseInt(line.style.marginLeft || '0') / 18;
-            expansionState[`${depth}-${key}`] = true;
-          }
-        }
-      });
-    };
-    
-    if (containerRef.current.children.length > 0) {
-      captureExpansionState(containerRef.current);
-    }
-    
-    containerRef.current.innerHTML = '';
-    setFailed(false);
-    lastRenderedValueRef.current = currentValueStr;
-    
-    let restoreTimer;
-    (async () => {
-      try {
-        const jsonview = await ensureJsonView();
-        if (cancelled || !containerRef.current) return;
-        if (typeof jsonview.renderJSON !== 'function') throw new Error('renderJSON missing');
-        const safe = JSON.parse(JSON.stringify(filteredValue, (k, v) => {
-          if (Array.isArray(v) && v.length > 1500) {
-            return v.slice(0, 1500).concat([{ __truncated: true, originalLength: v.length }]);
-          }
-            return v;
-        }));
-        // Display only the nested collection at value.root.items if available; otherwise, display the full object.
-        const toDisplay = (safe && safe.items && Array.isArray(safe.items))
-          ? safe.items
-          : (safe && safe.object && safe.object.root && Array.isArray(safe.object.root.items))
-            ? safe.object.root.items
-            : safe;
-        const instance = jsonview.renderJSON({ root: toDisplay }, containerRef.current);
-        if (cancelled) return;
-        jsonViewInstanceRef.current = instance;
-        
-        // Restore expansion state after a short delay to ensure DOM is ready
-        restoreTimer = setTimeout(() => {
-          const restoreExpansionState = (container) => {
-            const collapsedNodes = container.querySelectorAll('.fa-caret-right');
-            collapsedNodes.forEach((node) => {
-              const line = node.closest('.line');
-              if (line) {
-                const keyElement = line.querySelector('.json-key');
-                if (keyElement) {
-                  const key = keyElement.textContent;
-                  const depth = parseInt(line.style.marginLeft || '0') / 18;
-                  const stateKey = `${depth}-${key}`;
-                  if (expansionState[stateKey]) {
-                    // Simulate click to expand
-                    const caretIcon = line.querySelector('.caret-icon');
-                    if (caretIcon) {
-                      caretIcon.click();
-                    }
-                  }
-                }
-              }
-            });
-          };
-          
-          if (!cancelled && containerRef.current && Object.keys(expansionState).length > 0) {
-            restoreExpansionState(containerRef.current);
-          }
-        }, 10);
-        
-      } catch {
-        if (!cancelled) {
-          setFailed(true);
-          setErrorMsg('Preview unavailable');
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-      if (restoreTimer) clearTimeout(restoreTimer);
-    };
   }, [filteredValue]);
 
   const filterUi = enableFilter ? (
     <div style={{ marginBottom: 6 }}>
-      <input
+      <AppInput
+        size="sm"
+        aria-label={filterPlaceholder}
+        clearable
         type="text"
         placeholder={filterPlaceholder}
         value={filter}
-        onChange={e => setFilter(e.target.value)}
-        style={{ width: '100%', fontSize: 12, padding: '4px 6px', border: '1px solid #444', background: '#1b1b1b', color: '#ddd', borderRadius: 4 }}
+        onValueChange={setFilter}
       />
       {filteredValue && filteredValue.__filtered && (
         <div style={{ fontSize: 10, opacity: 0.7, marginTop: 2 }}>
@@ -171,20 +128,16 @@ export default function JsonPreview({ value, className, style, enableFilter = tr
     </div>
   ) : null;
 
-  if (failed) {
-    return (
-      <div className={className} style={style}>
-        {filterUi}
-        <div style={{ fontSize: 12, background: '#111', color: '#f55', padding: 8 }}>
-          {errorMsg || 'Preview unavailable'}
-        </div>
-      </div>
-    );
-  }
   return (
     <div className={className} style={style}>
       {filterUi}
-      <div ref={containerRef} />
+      {preview.error ? (
+        <p role="alert">Unable to render JSON: {preview.error}</p>
+      ) : (
+        <ul className="m-0 list-none p-0" aria-label="JSON response">
+          <JsonNode label="root" path="root" value={preview.data} expanded={expanded} toggle={toggle} />
+        </ul>
+      )}
     </div>
   );
 }

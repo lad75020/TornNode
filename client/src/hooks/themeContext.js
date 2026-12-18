@@ -1,54 +1,49 @@
 import { createContext, useContext, useEffect, useState, useCallback, createElement, useRef } from 'react';
-import * as SunCalc from 'suncalc';
 import usePersistentState from './usePersistentState.js';
+// L'utilisateur installera suncalc : npm i suncalc
+// On importe dynamiquement pour réduire le risque si non encore installé
+let SunCalc = null;
+try { SunCalc = require('suncalc'); } catch(_) { /* sera chargé plus tard si dispo */ }
+
 const ThemeContext = createContext(null);
 
-function fallbackDarkMode(now = new Date()) {
-  const hour = now.getHours();
-  return !(hour >= 7 && hour < 19);
-}
-
-function validCoordinates(value) {
-  return value && Number.isFinite(value.lat) && Number.isFinite(value.lon);
-}
-
 export function ThemeProvider({ children }) {
-  const [userTheme, setUserTheme] = usePersistentState('themePreference', null);
-  const [darkMode, setDarkMode] = useState(() => fallbackDarkMode());
-  const [coords, setCoords] = useState(null);
-  const timesRef = useRef({ coordinatesKey: null, dateKey: null, sunrise: null, sunset: null });
+  const [userTheme, setUserTheme] = usePersistentState('themePreference', null); // null|"dark"|"light"
+  const [darkMode, setDarkMode] = useState(false);
+  const [coords, setCoords] = useState(null); // { lat, lon }
+  const timesRef = useRef({ dateKey: null, sunrise: null, sunset: null });
   const recomputeTimerRef = useRef(null);
 
+  // Calcul du mode auto selon sunrise/sunset si disponibles, sinon fallback heure fixe
   const computeAuto = useCallback(() => {
     const now = new Date();
-    const currentDateKey = now.toISOString().slice(0, 10);
-    const coordinatesKey = validCoordinates(coords) ? `${coords.lat}:${coords.lon}` : 'fallback';
-    const previous = timesRef.current;
-
-    if (previous.coordinatesKey !== coordinatesKey) {
-      timesRef.current = { coordinatesKey, dateKey: null, sunrise: null, sunset: null };
+    const { sunrise, sunset, dateKey } = timesRef.current;
+    const currentDateKey = now.toISOString().slice(0,10);
+    // Recharger SunCalc si pas encore chargé
+    if (!SunCalc) {
+      try { SunCalc = require('suncalc'); } catch(_) {}
     }
-
-    if (validCoordinates(coords) && SunCalc && timesRef.current.dateKey !== currentDateKey) {
+    // Si on a des coordonnées et soit pas de times pour ce jour soit date différente -> recalcul
+    if (coords && SunCalc && dateKey !== currentDateKey) {
       try {
-        const times = SunCalc.getTimes(now, coords.lat, coords.lon);
+        const t = SunCalc.getTimes(now, coords.lat, coords.lon);
         timesRef.current = {
-          coordinatesKey,
           dateKey: currentDateKey,
-          sunrise: times.sunrise instanceof Date ? times.sunrise : null,
-          sunset: times.sunset instanceof Date ? times.sunset : null
+            sunrise: t.sunrise || null,
+            sunset: t.sunset || null
         };
-      } catch (_) {
-        // Keep the deterministic time-based fallback.
+      } catch(e) {
+        // ignore => fallback heuristique
       }
     }
-
-    const { sunrise, sunset } = timesRef.current;
-    if (sunrise instanceof Date && sunset instanceof Date
-      && !Number.isNaN(sunrise.getTime()) && !Number.isNaN(sunset.getTime())) {
-      return !(now >= sunrise && now < sunset);
+    const { sunrise: sr, sunset: ss } = timesRef.current;
+    if (sr instanceof Date && ss instanceof Date && !isNaN(sr) && !isNaN(ss)) {
+      const dark = !(now >= sr && now < ss); // noir avant sunrise ou après sunset
+      return dark;
     }
-    return fallbackDarkMode(now);
+    // Fallback : 7h-19h clair
+    const h = now.getHours();
+    return !(h >= 7 && h < 19);
   }, [coords]);
 
   useEffect(() => {
@@ -57,66 +52,55 @@ export function ThemeProvider({ children }) {
     else setDarkMode(computeAuto());
   }, [userTheme, computeAuto]);
 
+  // Portaled controls and the glass renderer use the document-level theme.
   useEffect(() => {
-    if (!('geolocation' in navigator)) return undefined;
-    let active = true;
+    const root = document.documentElement;
+    root.dataset.bsTheme = darkMode ? 'dark' : 'light';
+    root.classList.toggle('dark', darkMode);
+    root.style.colorScheme = darkMode ? 'dark' : 'light';
+  }, [darkMode]);
+
+  // Récupération des coordonnées navigateur (une seule fois)
+  useEffect(() => {
+    if (!('geolocation' in navigator)) return;
     navigator.geolocation.getCurrentPosition(
-      position => {
-        if (!active) return;
-        const { latitude, longitude } = position.coords || {};
-        if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
-          setCoords({ lat: latitude, lon: longitude });
-        }
+      (pos) => {
+        setCoords({ lat: pos.coords.latitude, lon: pos.coords.longitude });
       },
-      () => { /* refusal intentionally uses the deterministic fallback */ },
-      { enableHighAccuracy: false, maximumAge: 6 * 60 * 60 * 1000, timeout: 8000 }
+      () => { /* refus -> fallback heuristique */ },
+      { enableHighAccuracy: false, maximumAge: 6*60*60*1000, timeout: 8000 }
     );
-    return () => { active = false; };
   }, []);
 
+  // Rafraîchissement périodique en mode auto (toutes les minutes) + planification jusqu'à prochain lever/coucher si disponibles
   useEffect(() => {
-    if (userTheme !== null) {
+    if (userTheme != null) return; // seulement auto
+    function tick() { setDarkMode(computeAuto()); schedule(); }
+    function schedule() {
       if (recomputeTimerRef.current) clearTimeout(recomputeTimerRef.current);
-      recomputeTimerRef.current = null;
-      return undefined;
-    }
-
-    let active = true;
-    const schedule = () => {
-      if (!active) return;
-      if (recomputeTimerRef.current) clearTimeout(recomputeTimerRef.current);
+      const { sunrise, sunset } = timesRef.current;
       const now = Date.now();
-      const targets = [timesRef.current.sunrise, timesRef.current.sunset]
-        .filter(date => date instanceof Date && !Number.isNaN(date.getTime()) && date.getTime() > now)
-        .map(date => date.getTime());
+      const targets = [sunrise, sunset].filter(d => d instanceof Date && !isNaN(d) && d.getTime() > now).map(d => d.getTime());
+      // Prochaine transition sinon dans 60s
       const nextMs = targets.length ? Math.min(...targets) - now + 250 : 60_000;
-      recomputeTimerRef.current = setTimeout(tick, Math.max(5_000, Math.min(nextMs, 30 * 60 * 1000)));
-    };
-    const tick = () => {
-      if (!active) return;
-      setDarkMode(computeAuto());
-      schedule();
-    };
-
+      recomputeTimerRef.current = setTimeout(tick, Math.max(5_000, Math.min(nextMs, 30*60*1000))); // borne max 30 min
+    }
     schedule();
-    return () => {
-      active = false;
-      if (recomputeTimerRef.current) clearTimeout(recomputeTimerRef.current);
-      recomputeTimerRef.current = null;
-    };
+    return () => { if (recomputeTimerRef.current) clearTimeout(recomputeTimerRef.current); };
   }, [userTheme, computeAuto]);
 
-  const cycleTheme = useCallback(() => {
-    setUserTheme(previous => {
-      if (previous === 'dark') return 'light';
-      if (previous === 'light') return null;
+  const cycleTheme = () => {
+    setUserTheme(prev => {
+      if (prev === 'dark') return 'light';
+      if (prev === 'light') return null; // back to auto
+      // prev null
       return darkMode ? 'light' : 'dark';
     });
-  }, [darkMode, setUserTheme]);
+  };
 
   return createElement(
     ThemeContext.Provider,
-    { value: { darkMode, userTheme: userTheme === 'dark' || userTheme === 'light' ? userTheme : null, cycleTheme } },
+    { value: { darkMode, userTheme, cycleTheme } },
     children
   );
 }
@@ -124,5 +108,3 @@ export function ThemeProvider({ children }) {
 export function useTheme() {
   return useContext(ThemeContext);
 }
-
-export { fallbackDarkMode };

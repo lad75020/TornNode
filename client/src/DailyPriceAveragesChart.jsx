@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useChartTheme } from './useChartTheme.js';
 import { CHART_HEIGHT } from './chartConstants.js';
+import { GlassSelect } from '@/components/liquid-glass/glass-select';
 
 // Simple palette generator
 function hashColor(id){
@@ -41,7 +42,7 @@ function normalizeDateInput(raw) {
   return { ts: NaN, day: null };
 }
 
-export default function DailyPriceAveragesChart({ wsMessages, sendWs, wsStatus, darkMode, onMinDate, dateFrom, dateTo, allowBuild = true }) {
+export default function DailyPriceAveragesChart({ wsMessages, sendWs, wsStatus, darkMode, onMinDate, dateFrom, dateTo }) {
   const [lines, setLines] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [attemptedBuild, setAttemptedBuild] = useState(false);
@@ -73,7 +74,7 @@ export default function DailyPriceAveragesChart({ wsMessages, sendWs, wsStatus, 
           setSelectedId(parsed.lines[0].id);
         }
         // Si aucune donnée et pas encore tenté, demander un build côté serveur puis relire
-        if (allowBuild && (!parsed.lines || parsed.lines.length === 0) && !attemptedBuild) {
+        if ((!parsed.lines || parsed.lines.length === 0) && !attemptedBuild) {
           try { sendWs && sendWs(JSON.stringify({ type: 'dailyPriceAverage' })); } catch {}
           setAttemptedBuild(true);
         }
@@ -82,18 +83,21 @@ export default function DailyPriceAveragesChart({ wsMessages, sendWs, wsStatus, 
         try { sendWs && sendWs('dailyPriceAveragesAll'); } catch {}
       }
     } catch(_) {}
-  }, [allowBuild, wsMessages, attemptedBuild, sendWs, selectedId]);
+  }, [wsMessages, attemptedBuild, sendWs, selectedId]);
 
-  const allPoints = useMemo(() => {
+  const minDate = useMemo(() => {
     const pts = [];
     lines.forEach(l => l.points.forEach(p => {
       const { day } = normalizeDateInput(p.date);
       if (day) pts.push(day);
     }));
     const unique = Array.from(new Set(pts)).sort();
-    if (unique.length && onMinDate) onMinDate(unique[0]);
-    return unique;
-  }, [lines, onMinDate]);
+    return unique[0] || null;
+  }, [lines]);
+
+  useEffect(() => {
+    if (minDate && onMinDate) onMinDate(minDate);
+  }, [minDate, onMinDate]);
 
   // Préparation dataset pour canvas simple (pas de lib externe pour rester léger)
   // On normalise les dates sur un axe 0..1
@@ -163,7 +167,7 @@ export default function DailyPriceAveragesChart({ wsMessages, sendWs, wsStatus, 
     return { min, max };
   }, [displayed]);
 
-  return (
+  const chart = (
     <div style={{ height: CHART_HEIGHT, width: '100%', position:'relative', fontSize:12 }}>
       <canvas
   style={{ width:'100%', height:'100%', background: bgColor }}
@@ -281,18 +285,18 @@ export default function DailyPriceAveragesChart({ wsMessages, sendWs, wsStatus, 
       <div style={{ position:'absolute', top:4, right:8, fontSize:11, opacity:0.7 }}>
         {prepared.length} items • Item sélectionné: {selectedId || '—'} • Y [{yBounds.min.toFixed(0)}..{yBounds.max.toFixed(0)}]
       </div>
-      <div style={{ position:'absolute', top:8, left:50, background:'rgba(0,0,0,0.35)', backdropFilter:'blur(4px)', padding:'4px 6px', borderRadius:4, display:'flex', gap:6, alignItems:'center' }}>
-        <label style={{ fontSize:11, color:'#fff' }}>Item:</label>
-        <select
-          value={selectedId || ''}
-          onChange={e => setSelectedId(e.target.value || null)}
-          style={{ fontSize:11, padding:'2px 4px', maxWidth:240 }}
-        >
-          {sortedItems.map(l => (
-            <option key={l.id} value={l.id}>{l.name || l.id}</option>
-          ))}
-        </select>
-      </div>
     </div>
+  );
+
+  return (
+    <>
+      <GlassSelect
+        label="Item" className="mb-2 max-w-full"
+        value={selectedId == null ? null : String(selectedId)}
+        onValueChange={next => setSelectedId(next || null)}
+        options={sortedItems.map(l => ({ value: String(l.id), label: l.name || String(l.id) }))}
+      />
+      {chart}
+    </>
   );
 }

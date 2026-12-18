@@ -1,22 +1,24 @@
 /* eslint-disable no-unused-vars */
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
-import { viteFastify } from '@fastify/vite/plugin';
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig(({ mode }) => {
   return {
     root: resolve(process.cwd(), 'client'),
+    resolve: { alias: { '@': resolve(process.cwd(), 'client/src') } },
     plugins: [
-      // Writes the production config cache consumed by @fastify/vite at startup.
-      viteFastify({ spa: true }),
       // Runtime automatique: plus besoin d'avoir `import React` partout
-      react({ jsxRuntime: 'automatic' })
+      react({ jsxRuntime: 'automatic' }),
+      tailwindcss()
     ],
     build: {
-      // Keep the Fastify Vite cache at client/dist/vite.config.json.
-      outDir: 'dist',
       rollupOptions: {
+        input: {
+          main: resolve(process.cwd(), 'client/index.html'),
+          login: resolve(process.cwd(), 'client/login.html')
+        },
         output: {
           manualChunks(id) {
             if (id.includes('/node_modules/react/') || id.includes('/node_modules/react-dom/')) {

@@ -1,0 +1,14 @@
+/* Keep Bootstrap's reset and utilities; generate only Tailwind utilities. */
+@layer theme, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css";
+@source "./";
+@custom-variant dark (&:where([data-bs-theme="dark"], [data-bs-theme="dark"] *));
+
+@layer base {
+  button, input { border: 0 solid; }
+  button { background-color: transparent; }
+}
+
+.app-glass-dialog-wide { width: min(52rem, calc(100% - 2rem)); }
+[data-glass-host][data-slot="input-group"]:focus-within { outline: 2px solid #3291ff; outline-offset: 2px; }

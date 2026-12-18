@@ -1,3 +1,4 @@
+import { AppButton } from '@/components/AppControls.jsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 function formatUsd(value) {
@@ -151,14 +152,14 @@ export default function Museum({ wsStatus, wsMessages = [], sendWs, darkMode }) 
               {formatUsd(pointResult && pointResult.minPrice)}
             </div>
           </div>
-          <button
+          <AppButton
             type="button"
-            className="btn btn-primary btn-sm"
+            tone="primary"
             disabled={pointPending || wsStatus !== 'open'}
             onClick={handlePointPriceRefresh}
           >
             {pointPending ? 'Refreshing...' : 'Refresh Price'}
-          </button>
+          </AppButton>
         </div>
         <div
           className="mt-3"

@@ -1,4 +1,4 @@
-import React from 'react';
+import { AppInput } from '@/components/AppControls.jsx';
 
 // Composant réutilisable pour afficher une valeur numérique ou texte avec label inline.
 // Props:
@@ -23,14 +23,14 @@ export default function InlineStat({
     <div style={{ maxWidth: 480, margin: '2px auto 0 auto', ...containerStyle }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <label htmlFor={id} style={{ fontWeight: 'bold', marginBottom: 0, ...labelStyle }}>{label}</label>
-        <input
+        <AppInput
           id={id}
           type="text"
-          size="10"
-          className="form-control"
+          size="sm"
+          className="w-48 max-w-full"
           readOnly
-          value={displayValue}
-          style={{ fontWeight: 'bold', fontSize: 18, color: '#2c3e50', background: '#f8f9fa', ...inputStyle }}
+          value={String(displayValue)}
+          style={{ fontWeight: inputStyle.fontWeight ?? 'bold', fontSize: inputStyle.fontSize }}
         />
       </div>
     </div>
